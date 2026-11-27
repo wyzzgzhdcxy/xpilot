@@ -921,6 +921,8 @@ func decodeHex4(s string) (rune, bool) {
 // buildXrayConfig 把节点链接转成 xray-core 配置（mixed 混合入站，reality/tls 出站）。
 // withRouting=true 时带国内直连分流规则（生产实例用）；测速实例传 false，
 // 省去 geoip/geosite 数据加载，测试流量全部走节点。
+// withRouting 同时决定入站监听地址：主实例监听 0.0.0.0（局域网手机可直接接入），
+// 测速实例只监听回环。
 func buildXrayConfig(link string, port int, withRouting bool, accessLog, errorLog string) ([]byte, error) {
 	// 先把字面 \uXXXX 还原 —— 见 sanitizeNodeLink 注释。
 	link = sanitizeNodeLink(link)
@@ -996,11 +998,24 @@ func buildXrayConfig(link string, port int, withRouting bool, accessLog, errorLo
 	_ = accessLog
 	_ = errorLog
 	logCfg := map[string]interface{}{"loglevel": "warning", "access": "none", "error": "none"}
+
+	// 入站监听地址。
+	//   主实例（withRouting=true）监听 0.0.0.0 —— 让局域网内的手机/平板可以直接把
+	//   「本机局域网 IP:10808」填成 SOCKS5/HTTP 代理，不必再走 PAC。
+	//   测速实例（withRouting=false）仍只监听回环 —— 选点期间会同时跑起多个随机端口的
+	//   xray 实例，它们没有鉴权，一旦对外监听就等于同网段任意设备可白嫖的开放代理。
+	// withRouting 恰好等价于「是不是主实例」：全项目只有主实例相关调用传 true，
+	// 测速与单测一律传 false（见 startTestNode / startMain / applyWinner / swapMainOutbound）。
+	listenAddr := "127.0.0.1"
+	if withRouting {
+		listenAddr = "0.0.0.0"
+	}
+
 	cfg := map[string]interface{}{
 		"log": logCfg,
 		"inbounds": []interface{}{
 			map[string]interface{}{
-				"tag": "mixed-in", "Listen": "127.0.0.1", "port": port,
+				"tag": "mixed-in", "Listen": listenAddr, "port": port,
 				"protocol": "mixed",
 				"settings": map[string]interface{}{"auth": "noauth", "udp": true},
 				"sniffing": map[string]interface{}{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},

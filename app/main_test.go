@@ -237,6 +237,51 @@ func TestBuildXrayConfigEscapedLink(t *testing.T) {
 	}
 }
 
+// 入站监听地址必须随 withRouting 变化：
+//   主实例（withRouting=true）监听 0.0.0.0 —— 局域网手机才能把
+//   「本机局域网 IP:10808」直接填成 SOCKS5/HTTP 代理接入，不必走 PAC。
+//   测速实例（withRouting=false）只监听回环 —— 选点期间会同时跑起多个随机端口的
+//   xray 实例，它们没有鉴权，一旦对外监听就是同网段任意设备可用的开放代理。
+func TestBuildXrayConfigListenAddr(t *testing.T) {
+	link := "vless://11111111-2222-3333-4444-555555555555@127.0.0.1:1?type=tcp&security=none#listen-test"
+
+	cases := []struct {
+		name        string
+		withRouting bool
+		wantListen  string
+	}{
+		{"主实例", true, "0.0.0.0"},
+		{"测速实例", false, "127.0.0.1"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfgJSON, err := buildXrayConfig(link, 10808, c.withRouting, "", "")
+			if err != nil {
+				t.Fatalf("buildXrayConfig 返回错误: %v", err)
+			}
+			var cfgMap map[string]interface{}
+			if err := json.Unmarshal(cfgJSON, &cfgMap); err != nil {
+				t.Fatalf("解析配置失败: %v", err)
+			}
+			inbounds, _ := cfgMap["inbounds"].([]interface{})
+			if len(inbounds) == 0 {
+				t.Fatal("配置里没有 inbounds")
+			}
+			in, _ := inbounds[0].(map[string]interface{})
+			// 生成的 JSON 键名是 "Listen"（大写 L）；Go 的 encoding/json
+			// 解码大小写不敏感，这里两种写法都兼容。
+			got, _ := in["Listen"].(string)
+			if got == "" {
+				got, _ = in["listen"].(string)
+			}
+			if got != c.wantListen {
+				t.Errorf("入站监听地址应为 %s,得到 %q", c.wantListen, got)
+			}
+		})
+	}
+}
+
 // TestParseAccessLinesRealFormat 盯的是**本机日志的实际形态**，三处都曾是页面上看得见的 bug：
 //
 // ① 走向列：实际日志用 `>>` 分隔（不是 `->`），早期只识别 `->`，
