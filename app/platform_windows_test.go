@@ -13,12 +13,12 @@ import (
 )
 
 func TestRegistryPAC(t *testing.T) {
-	setRegistryPAC(DefaultPacMain + "?stale")
+	setRegistryPAC(DefaultPacMain+"?stale", "")
 	got := readPacURL()
 	if !strings.HasPrefix(got, DefaultPacMain+"?") || strings.Contains(got, "stale") {
 		t.Fatalf("AutoConfigURL 读回 %q，应为主 PAC 地址 + 新随机参数", got)
 	}
-	setRegistryPAC(DefaultPacMain)
+	setRegistryPAC(DefaultPacMain, "")
 	got = readPacURL()
 	if !strings.HasPrefix(got, DefaultPacMain+"?") {
 		t.Fatalf("AutoConfigURL 读回 %q", got)

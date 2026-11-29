@@ -42,6 +42,14 @@ type appConfig struct {
 	ProbeLatencyFullMs  int     `json:"probeLatencyFullMs"`   // 全检延迟阈值，默认 400
 	ProbeLossFull       float64 `json:"probeLossFull"`        // 全检丢包阈值 0~1，默认 0.05
 	ProbeMinSpeedBps    float64 `json:"probeMinSpeedBps"`     // 全检最低下载速度（B/s），默认 5*1024*1024
+	// WebListen 是 Web 控制台的监听地址：
+	//   127.0.0.1（默认）只允许本机访问；0.0.0.0 表示允许外网访问。
+	//   改成对外监听后必须有 WebToken，否则控制台上的接口全是裸奔的。
+	//   也可以用环境变量 XPILOT_WEB_LISTEN 覆盖（优先级更高）。
+	WebListen string `json:"webListen"`
+	// WebToken 是控制台的访问令牌。非空时所有请求都要带令牌，
+	// 也可以用环境变量 XPILOT_WEB_TOKEN 覆盖（优先级更高）。
+	WebToken string `json:"webToken"`
 }
 
 // 主/从端口写死不允许修改：PAC 文件内容与此对应，改动会导致代理脱节。
@@ -69,6 +77,7 @@ func defaultConfig() appConfig {
 		ProbeLatencyFullMs:  400,
 		ProbeLossFull:       0.05,
 		ProbeMinSpeedBps:    5 * 1024 * 1024,
+		WebListen:           "127.0.0.1",
 	}
 }
 
@@ -123,6 +132,11 @@ func loadConfig(dir string) appConfig {
 		fmt.Println("xpilot.json 解析失败，使用默认配置")
 		cfg = defaultConfig()
 	}
+	// 环境变量覆盖 + "对外监听必须带令牌"的兜底。
+	// 环境变量优先级高于网页上的设置：两者同时存在时以环境变量为准，
+	// 部署到服务器时 systemd 里写两行就能生效，不用先手改配置文件。
+	applyWebOverrides(&cfg, os.Getenv)
+
 	// 回写一次，保证 xpilot.json 一定存在
 	if err := cfg.save(dir); err != nil {
 		fmt.Printf("保存 xpilot.json 失败: %v\n", err)
@@ -294,7 +308,7 @@ func (s *Service) StartMainFromConfig() error {
 // （被其他软件删掉时恢复，手改过的 PAC 规则也随之生效）。只在启动时做一次。
 func (s *Service) EnsurePAC() {
 	disableAutoDetect()
-	s.pacURL = setRegistryPAC(DefaultPacMain)
+	s.pacURL = setRegistryPAC(DefaultPacMain, s.cfg.WebToken)
 }
 
 // ---------- PAC 文件 ----------
@@ -445,10 +459,33 @@ func loopbackOnly(next http.Handler) http.Handler {
 
 func (s *Service) Listen() {
 	mux := s.newMux()
+	mux.HandleFunc("/login", s.handleLogin)
 
-	addr := fmt.Sprintf("127.0.0.1:%d", DefaultWebPort)
-	fmt.Printf("Web 控制台: http://127.0.0.1:%d/ ｜ PAC: %s\n", DefaultWebPort, DefaultPacMain)
-	if err := http.ListenAndServe(addr, loopbackOnly(mux)); err != nil {
+	listen := s.cfg.WebListen
+	addr := webListenAddr(listen)
+
+	// 鉴权与来源限制是两层，按监听地址决定怎么搭：
+	//   - 只监听回环：外网根本连不上（TCP 层），再加一道来源校验兜底；
+	//   - 对外监听：来源必然不是回环，loopbackOnly 会把所有人挡在门外，
+	//     这时靠访问令牌把关 —— 控制台上的订阅地址、节点链接、开关必须有人看着。
+	var h http.Handler = mux
+	if isLoopbackHost(listen) {
+		h = loopbackOnly(h)
+	}
+	if s.cfg.WebToken != "" {
+		h = requireToken(s.cfg.WebToken, h)
+	}
+
+	fmt.Printf("Web 控制台: http://%s/ ｜ PAC: %s\n", addr, DefaultPacMain)
+	if s.cfg.WebToken != "" {
+		fmt.Printf("访问令牌: %s\n", s.cfg.WebToken)
+	}
+	if !isLoopbackHost(listen) {
+		fmt.Printf("⚠ 控制台已对外开放（监听 %s）：任何拿到令牌的人都能查看订阅与节点、修改参数、关闭程序\n", addr)
+		fmt.Printf("  用法: 浏览器打开 http://<服务器IP>:%d/ 后输入上面的令牌登录\n", DefaultWebPort)
+	}
+
+	if err := http.ListenAndServe(addr, h); err != nil {
 		// 端口被占用通常意味着 xpilot 已经在运行，第二个实例直接退出（兼做单实例锁）
 		fmt.Printf("HTTP 服务启动失败，进程退出: %v\n", err)
 		os.Exit(1)
@@ -742,7 +779,7 @@ func (s *Service) handleDefaultNode(w http.ResponseWriter, r *http.Request) {
 
 // handlePacRefresh 重写注册表 PAC（带新随机串），让手动修改过的 PAC 规则立即生效。
 func (s *Service) handlePacRefresh(w http.ResponseWriter, r *http.Request) {
-	s.pacURL = setRegistryPAC(DefaultPacMain)
+	s.pacURL = setRegistryPAC(DefaultPacMain, s.cfg.WebToken)
 	writeJSON(w, map[string]interface{}{"ok": true})
 }
 

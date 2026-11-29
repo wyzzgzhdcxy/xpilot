@@ -312,6 +312,8 @@ const FIELDS = [
  {k:'defaultNodeLink', l:'默认节点链接（兜底用）', t:'textarea', fw:1},
  {k:'serverURL', l:'下载测速地址（默认 GitHub）', fw:1},
  {k:'latencyURL', l:'延迟探测地址（默认 GitHub）', fw:1},
+ {k:'webListen', l:'控制台监听地址（127.0.0.1=仅本机；0.0.0.0=允许外网访问，改后需重启程序）', fw:1},
+ {k:'webToken', l:'控制台访问令牌（对外访问时必填；留空=不校验）', fw:1},
 ];
 let CFG = {}, DEF = {}, built = false;
 let running = false;

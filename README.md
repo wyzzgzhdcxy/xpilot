@@ -13,6 +13,7 @@ Windows 上常驻运行的**代理选点管家**：从机场订阅拉节点、�
 - [核心特性](#核心特性)
 - [快速开始](#快速开始)
 - [局域网手机接入](#局域网手机接入)
+- [远程访问控制台](#远程访问控制台)
 - [工作原理](#工作原理)
   - [选点流水线](#选点流水线)
   - [双层分流架构](#双层分流架构)
@@ -101,6 +102,7 @@ schtasks /create /tn xpilot /tr "E:\application\我的工具箱\xpilot.exe" /sc 
 
 > **跑在 Linux 上？** 数据目录是 `~/.config/xpilot/`（不是 `%AppData%`），
 > 系统代理走 GNOME 的 gsettings（没有 GNOME 环境就改用环境变量）。
+> 要从外网浏览器打开控制台，见[远程访问控制台](#远程访问控制台)。
 > 完整用法见 [Linux 交叉编译打包](#linux-交叉编译打包) 一节与发行包内的 `README.txt`。
 
 ### 3. 配置订阅
@@ -159,6 +161,79 @@ Firefox 默认不跟随系统 PAC，需要手动设置：
   不读系统代理，这些仍然直连。
 - **UDP / QUIC 不走代理**。手机系统代理基本不代理 UDP，入站虽然开了 `udp: true`，实际用不上。
 - **10808 没有鉴权**，同网段任何设备都能借用你的节点。
+
+---
+
+## 远程访问控制台
+
+控制台默认**只监听 `127.0.0.1`，外网访问不了** —— 这是有意为之。
+控制台上能看到订阅地址、节点链接（等于你的代理凭据），还能改参数、触发选点、
+关闭程序，裸奔出去等于把家门敞开。
+
+要部署到服务器上从外网打开，有两层防护需要同时理解：
+
+1. **绑定地址**：`webListen` 决定监听在哪。`127.0.0.1` 只在本机可达；
+   `0.0.0.0` 表示对所有网卡开放。
+2. **访问令牌**：`webToken` 非空时，所有请求都必须带令牌（Cookie / `?token=` / `X-Access-Token` 三选一）。
+
+两层是配合的：监听回环时外网连不到 TCP 层，`loopbackOnly` 再兜一道底；
+一旦改成对外监听，来源必然不是回环，就改由令牌把关。
+**对外监听却没有令牌时，程序会自动生成一个**，不会让控制台裸奔。
+
+### 怎么开
+
+三种方式，优先级 **环境变量 > 网页设置 > 配置文件**：
+
+```bash
+# 方式一：环境变量（部署服务器最省事）
+XPILOT_WEB_LISTEN=0.0.0.0 XPILOT_WEB_TOKEN=你的令牌 ./xpilot
+```
+
+```json
+// 方式二：配置文件 ~/.config/xpilot/config/xpilot.json
+{ "webListen": "0.0.0.0", "webToken": "你的令牌" }
+```
+
+方式三：先在本机开一次，进「参数设置」页改这两项，再重启程序
+（`webListen` 只在启动时读一次，改完必须重启）。
+
+### 怎么登录
+
+浏览器打开 `http://<服务器IP>:6001/` 会跳到登录页，粘贴令牌即可。
+登录状态存在 Cookie 里（HttpOnly，30 天有效）。
+也可以直接用带令牌的链接打开，程序会自动种 Cookie 并跳转到干净地址：
+
+```
+http://<服务器IP>:6001/?token=你的令牌
+```
+
+命令行 / 脚本用请求头：
+
+```bash
+curl -H "X-Access-Token: 你的令牌" http://127.0.0.1:6001/api/config
+```
+
+令牌在启动日志里（`访问令牌: xxxx`），也在 `xpilot.json` 的 `webToken` 字段。
+
+### 两个容易踩的坑
+
+- **PAC 地址也带令牌**。浏览器取 PAC 脚本时不带 Cookie，只能靠 URL 参数带，
+  所以写进系统代理的 PAC 地址自带 `?token=xxx`，控制台首页可以直接复制。
+  没有这一步，系统代理会直接失效。
+- **不要用 Nginx 反代到 `127.0.0.1:6001`**。反代是从本机连过去的，
+  源 IP 就是 `127.0.0.1`，能绕过来源限制 —— 等于把控制台直接开到公网。
+  要用反代就让它自己校验令牌；或者干脆走 SSH 隧道：
+
+  ```bash
+  ssh -L 6001:127.0.0.1:6001 user@host   # 浏览器访问 http://127.0.0.1:6001
+  ```
+
+### 安全提醒
+
+- 控制台走的是 HTTP，令牌是**明文传输**的。公网访问请务必在前面套一层
+  HTTPS（Caddy / Nginx / Cloudflare Tunnel 都行），或者只在内网开放。
+- `10808` 代理端口是 **noauth 无鉴权**的，局域网内任何设备都能拿它当代理。
+  放到公网上务必自己加防火墙规则。
 
 ---
 
@@ -388,8 +463,10 @@ xpilot/
 │   ├── xraylog.go        307 行  xray 日志接管
 │   ├── platform_windows.go  105 行  Windows 专属：注册表 PAC、netstat/taskkill、regedit
 │   ├── platform_linux.go    236 行  Linux 专属：gsettings PAC、/proc 查端口占用、无注册表时报错
+│   ├── webauth.go           280 行  控制台鉴权：令牌中间件、登录页、对外监听的兜底规则
 │   ├── main_test.go       665 行  单元测试
 │   ├── pwa_test.go        258 行  PWA 端点集成测试（清单字段、图标可达性、Content-Type、图标白名单）
+│   ├── webauth_test.go    240 行  鉴权逻辑测试（令牌来源、缺失令牌时的响应、登录流程）
 │   └── platform_windows_test.go  23 行  Windows 专属测试（会真实写 HKCU 注册表）
 ├── scripts/
 │   ├── build-local.ps1   182 行  Windows 打包脚本（构建 → 部署到 app_output_dir）
@@ -443,6 +520,15 @@ xpilot/
 
 Linux 上没有 GNOME 桌面时（服务器 / SSH / 容器），系统代理那几步会退化成
 「只打印提示、不改设置」，并提示改用 `http_proxy` / `https_proxy` 环境变量接入。
+
+**`webauth.go`** — 控制台的访问鉴权：
+
+- `requireToken` — 令牌中间件。令牌从 Cookie / `?token=` / `X-Access-Token` 三处取，
+  页面请求缺令牌跳登录页，API 请求缺令牌返 401 JSON
+- `handleLogin` / `renderLogin` — 登录页。令牌不对不给 Cookie，`next` 只允许站内相对路径
+- `isLoopbackHost` — 判断监听地址是不是只在本机可达
+- `applyWebOverrides` — 环境变量覆盖 +「对外监听必须带令牌」的兜底规则
+- `pacQuery` — PAC 地址的查询串：令牌 + 随机串。浏览器取 PAC 不带 Cookie，只能靠 URL 参数带令牌
 
 **`service.go`** — 所有带状态的东西都在这里：
 
@@ -585,6 +671,11 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 | `latencyURL` | 延迟探测地址 | `https://github.com/robots.txt` | — | **决定按哪条线路排名**，见下方说明 |
 | `workers` | TCP 测试并发数 | `10` | 1 ~ 200 | ⚠️ 不允许为 0 |
 | `tcpTest` | 启用 TCP 连通测试 | `true` | — | 关闭后所有节点直接进入 xray 实测 |
+| `webListen` | 控制台监听地址 | `"127.0.0.1"` | 任意 IP / 主机名 | `0.0.0.0` = 允许外网访问，**改后需重启** |
+| `webToken` | 控制台访问令牌 | `""` | — | 非空时所有请求都要带令牌；对外监听时留空会自动生成 |
+
+> `webListen` / `webToken` 也可以用环境变量 `XPILOT_WEB_LISTEN` / `XPILOT_WEB_TOKEN`
+> 覆盖，**优先级高于网页上的设置**。详见[远程访问控制台](#远程访问控制台)。
 
 ### 关于 `workers` 的硬约束
 
@@ -615,12 +706,14 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 
 ## HTTP 接口
 
-服务只监听 `127.0.0.1:6001`，另有一道 `loopbackOnly` 中间件：
-非回环来源的请求一律返回 403。
+服务监听 `webListen` 指定的地址（默认 `127.0.0.1:6001`）。监听回环时另有一道
+`loopbackOnly` 中间件：非回环来源的请求一律返回 403；
+对外监听时改由 `requireToken` 中间件把关（令牌从 Cookie / `?token=` / `X-Access-Token` 三处取）。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/` | 控制台页面。每次请求都从磁盘读 `html/console.html`，改完刷新即生效 |
+| GET | `/login` | 登录页（仅在启用访问令牌时需要）。POST 提交令牌，校验通过写 Cookie 后跳回 `/` |
 | GET | `/pac` | 返回 PAC 规则文件，`Content-Type: application/x-ns-proxy-autoconfig` |
 | GET | `/api/config` | 参数与状态快照：`cfg` / `defaults` / `running` / `stage` / `lastRun` / `history` / `pacURL` / `nextRun` / `currentAddr` |
 | POST | `/api/config` | 保存参数。请求体是应用了部分更新的配置对象，保存前过 `validateConfig` |
@@ -964,6 +1057,11 @@ gofmt -l .                # 检查格式
 |---|---|
 | `TestReportHTML` | 用假数据渲染报告，验证各关键区块（统计、图表、明细表、徽章）都存在 |
 | `TestRegistryPAC` | 真实读写 `HKCU` 注册表，验证 PAC 地址拼接与旧随机串剥离（**仅 Windows**，放在 `platform_windows_test.go` 里） |
+| `TestIsLoopbackHost` | 回环地址判定：哪些监听地址算"只在本机"，哪些算对外开放 |
+| `TestApplyWebOverridesAutoToken` | 环境变量覆盖；对外监听却没配令牌时必须自动补一个，不允许裸奔 |
+| `TestRequireToken` | 令牌从 Cookie / URL 参数 / 请求头三个口子进；缺令牌时页面跳登录、API 返 401 |
+| `TestHandleLogin` | 登录页表单、正确/错误令牌、`next` 只允许站内相对路径（防开放重定向） |
+| `TestPacQuery` | PAC 地址必须带上令牌（浏览器取 PAC 不带 Cookie）与随机参数 |
 | `TestXrayTestAllFakeNodes` | 用假节点跑通 `xrayTestAll` 全流程：实例创建、验证失败路径、实例回收。不依赖外网 |
 | `TestParseAccessLines` | 访问日志解析：`->` 与 `>>` 两种箭号、`tcp:` 前缀、嗅探出的 `//域名`、rejected、无 detour、无法识别的行跳过 |
 | `TestTailFile` | 文件末尾读取：正常读全、超限截尾并丢弃半行、文件不存在报错 |

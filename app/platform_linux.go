@@ -205,12 +205,14 @@ func readPacURL() string {
 // setRegistryPAC 把系统代理指向指定 PAC 并刷新。
 // 每次写入都附加新的随机参数：URL 变化强制浏览器重新拉取 PAC，
 // 这样手动修改过的 PAC 规则（加分流等）最迟在下一轮运行就会生效。
-func setRegistryPAC(pacURL string) string {
+// token 非空时把访问令牌也带上：浏览器取 PAC 脚本不带 Cookie，
+// 没有令牌就取不到 PAC，系统代理会直接失效。
+func setRegistryPAC(pacURL string, token string) string {
 	// 剥掉可能残留的旧参数，避免出现连续两个问号
 	if i := strings.IndexByte(pacURL, '?'); i >= 0 {
 		pacURL = pacURL[:i]
 	}
-	full := pacURL + "?" + randHex(12)
+	full := pacURL + "?" + pacQuery(token)
 
 	if !gsettingsAvailable() {
 		fmt.Println("当前环境无法改 GNOME 系统代理（缺 gsettings / 会话总线 / org.gnome.system.proxy schema），未写入系统代理。")
