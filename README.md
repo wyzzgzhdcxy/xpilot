@@ -983,7 +983,7 @@ pwsh -File scripts/build-linux.ps1
 | 文件 | 说明 |
 |---|---|
 | `xpilot-linux-amd64` / `xpilot-linux-arm64` | 裸 ELF，scp 过去就能跑 |
-| `xpilot-linux-amd64.tar.gz` / `xpilot-linux-arm64.tar.gz` | 发行包：`xpilot`（0755）+ `README.txt`（部署说明） |
+| `xpilot-linux-amd64.tar.gz` / `xpilot-linux-arm64.tar.gz` | 发行包：`xpilot`（0755）+ `README.txt`（部署说明）+ `diagnose.sh`（外网访问诊断） |
 | `SHA256SUMS` | 上面这些文件的 SHA256 校验和 |
 
 打包要点：
@@ -1003,6 +1003,15 @@ Linux 上跑起来：
 tar xzf xpilot-linux-amd64.tar.gz
 ./xpilot-linux-amd64/xpilot
 ```
+
+外网打不开控制台时，发行包里自带诊断脚本，逐环节排查并给结论：
+
+```bash
+./xpilot-linux-amd64/diagnose.sh
+```
+
+它会依次检查：进程在不在 → 监听地址对不对 → 生效的配置 → 进程实际拿到的环境变量
+→ 本机自测通不通 → 主机防火墙 → 本机可用地址，最后指出卡在哪一环。
 
 端口与 Windows 版一致：Web 控制台 `6001`、代理 `10808`。
 数据目录按 XDG 规范落在 `~/.config/xpilot/`（不再是 `%AppData%`）。

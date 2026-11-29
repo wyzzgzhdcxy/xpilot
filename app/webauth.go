@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 )
 
@@ -259,6 +260,25 @@ func pacQuery(token string) string {
 		q = "token=" + url.QueryEscape(token) + "&" + q
 	}
 	return q
+}
+
+// localIPs 列出本机所有非回环 IPv4 地址，用于启动日志提示"该用哪个地址访问"。
+// 服务器上有公网 IP、内网 IP、NAT 出口等多个地址，用户常猜错。
+func localIPs() []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok || ipn.IP.IsLoopback() || ipn.IP.To4() == nil {
+			continue
+		}
+		out = append(out, ipn.IP.String())
+	}
+	sort.Strings(out)
+	return out
 }
 
 // webListenAddr 返回控制台实际监听的地址。

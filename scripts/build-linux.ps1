@@ -1,4 +1,4 @@
-﻿#requires -Version 7.0
+#requires -Version 7.0
 <#
 .SYNOPSIS
     交叉编译打包 xpilot 的 Linux 版本，输出可执行文件与发行压缩包。
@@ -182,6 +182,7 @@ Restore-GoEnv
 # tar 包里放两个文件：xpilot（0755，可执行）与 README.txt（0644，部署说明）。
 $stageRoot = Join-Path $env:TEMP ("xpilot-pkg-" + [guid]::NewGuid().ToString('N'))
 $readmeSrc = Join-Path $PSScriptRoot 'README-linux.txt'
+$diagSrc = Join-Path $PSScriptRoot 'diagnose-linux.sh'
 
 foreach ($a in $archs) {
     $binName = "xpilot-linux-$a"
@@ -194,6 +195,8 @@ foreach ($a in $archs) {
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     Copy-Item -LiteralPath $binPath -Destination (Join-Path $stage 'xpilot') -Force
     Copy-Item -LiteralPath $readmeSrc -Destination (Join-Path $stage 'README.txt') -Force
+    # 外网访问诊断脚本：服务器上跑一下就知道卡在哪一环
+    Copy-Item -LiteralPath $diagSrc -Destination (Join-Path $stage 'diagnose.sh') -Force
 
     $archive = Join-Path $outDir "$binName.tar.gz"
     Push-Location $root

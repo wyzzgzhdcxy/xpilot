@@ -1,0 +1,5 @@
+# Shell 脚本在 Linux 上必须是 LF：
+# CRLF 会让 bash 把每个换行当成 \r，脚本直接报 "\r: command not found"。
+# 本仓库 core.autocrlf=true，clone 到 Linux 上会把 LF 转成 CRLF，
+# 所以这里显式钉死 eol=lf。
+*.sh text eol=lf

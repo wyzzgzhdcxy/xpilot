@@ -483,6 +483,18 @@ func (s *Service) Listen() {
 	if !isLoopbackHost(listen) {
 		fmt.Printf("⚠ 控制台已对外开放（监听 %s）：任何拿到令牌的人都能查看订阅与节点、修改参数、关闭程序\n", addr)
 		fmt.Printf("  用法: 浏览器打开 http://<服务器IP>:%d/ 后输入上面的令牌登录\n", DefaultWebPort)
+		for _, ip := range localIPs() {
+			fmt.Printf("  本机地址: http://%s:%d/\n", ip, DefaultWebPort)
+		}
+	} else {
+		// 服务器部署时最常见的困惑点就是"外网打不开控制台"。
+		// 日志里直接说清楚原因和改法，省得对着现象猜。
+		fmt.Printf("  ↑ 只监听本机回环，外网访问不到（不是故障，是默认的安全设置）\n")
+		fmt.Printf("  要从外网打开控制台，改成对外监听后重启进程即可：\n")
+		fmt.Printf("    1) 环境变量（推荐，systemd 里写这两行就行）：\n")
+		fmt.Printf("         %s=0.0.0.0 %s=你的令牌\n", envWebListen, envWebToken)
+		fmt.Printf("    2) 或改配置文件 %s：webListen 改成 0.0.0.0、webToken 填个令牌\n", filepath.Join(s.cfgDir, "xpilot.json"))
+		fmt.Printf("  改完记得：① 云服务器安全组/防火墙放行 %d 端口  ② 重启进程\n", DefaultWebPort)
 	}
 
 	if err := http.ListenAndServe(addr, h); err != nil {
