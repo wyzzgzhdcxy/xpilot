@@ -175,9 +175,9 @@ type metrics struct {
 //
 // 注意：内存这份只是「给界面看的窗口」，但启动时会从 logs/xpilot-select.log
 // 反序列化灌入（见 loadSelectHistory），所以重启后界面与文件保持一致 ——
-// 文件里最近 100 条以外的旧记录不再可见。
+// 文件里最近 30 条以外的旧记录不再可见。
 // （2026-09-20 变更：此前要求纯内存不落盘，现已改为同时落盘并启动时加载。）
-const HistoryLimit = 100
+const HistoryLimit = 30
 
 type Service struct {
 	mu      sync.Mutex
