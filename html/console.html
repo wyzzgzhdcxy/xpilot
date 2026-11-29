@@ -168,7 +168,6 @@ input:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:#93c5fd}
     <div class="sub">socks5 / http 同端口 · 选点状态实时推送</div>
   </div>
   <div class="links">
-    <button class="hbtn" id="installBtn" hidden onclick="doInstall()">安装到桌面</button>
     <button class="hbtn" onclick="act('/api/pac-refresh')">刷新 PAC</button>
     <button class="hbtn" onclick="act('/api/open-regedit')">打开注册表</button>
     <button class="hbtn" onclick="shutdownProxy()">关闭代理</button>
@@ -902,30 +901,6 @@ if ('serviceWorker' in navigator) {
       })
       .catch(err => console.warn('Service Worker 注册失败:', err));
   });
-}
-
-// 安装到桌面：Chrome/Edge 会在满足条件时派发 beforeinstallprompt，
-// 把安装入口延后到那时才显示（提前显示点了没反应更让人困惑）。
-let deferredInstall = null;
-window.addEventListener('beforeinstallprompt', e => {
-  e.preventDefault();
-  deferredInstall = e;
-  const b = document.getElementById('installBtn');
-  if (b) b.hidden = false;
-});
-window.addEventListener('appinstalled', () => {
-  deferredInstall = null;
-  const b = document.getElementById('installBtn');
-  if (b) b.hidden = true;
-});
-async function doInstall() {
-  if (!deferredInstall) return;
-  deferredInstall.prompt();
-  const choice = await deferredInstall.userChoice;
-  deferredInstall = null;
-  const b = document.getElementById('installBtn');
-  if (b) b.hidden = true;
-  if (choice && choice.outcome === 'accepted') alert('已安装到桌面');
 }
 
 // manifest 的快捷方式用 /?tab=xxx 定位到指定页。
