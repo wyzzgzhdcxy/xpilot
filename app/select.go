@@ -1153,6 +1153,14 @@ func randHex(n int) string {
 // pacRole 判断当前 AutoConfigURL 指向主还是从 PAC（忽略随机参数）。
 // 返回 "main"、"slave"，无法识别（被删/被改成无关值）时返回 ""。
 
+// refreshWininet 通知 WinINET 代理设置已变化，让浏览器等客户端立即重新读取。
+func refreshWininet() {
+	wininet := syscall.NewLazyDLL("wininet.dll")
+	setOpt := wininet.NewProc("InternetSetOptionW")
+	setOpt.Call(0, 39, 0, 0) // INTERNET_OPTION_SETTINGS_CHANGED
+	setOpt.Call(0, 37, 0, 0) // INTERNET_OPTION_REFRESH
+}
+
 // setRegistryPAC 把 AutoConfigURL 指向指定 PAC 并广播刷新。
 // 每次写入都附加新的随机参数：URL 变化强制浏览器重新拉取 PAC，
 // 这样手动修改过的 PAC 规则（加分流等）最迟在下一轮运行就会生效。
@@ -1164,12 +1172,18 @@ func setRegistryPAC(pacURL string) string {
 	full := pacURL + "?" + randHex(12)
 	hideWin(exec.Command("reg", "add", RegProxyKey, "/v", "AutoDetect", "/t", "REG_DWORD", "/d", "0", "/f")).Run()
 	hideWin(exec.Command("reg", "add", RegProxyKey, "/v", "AutoConfigURL", "/t", "REG_SZ", "/d", full, "/f")).Run()
-	wininet := syscall.NewLazyDLL("wininet.dll")
-	setOpt := wininet.NewProc("InternetSetOptionW")
-	setOpt.Call(0, 39, 0, 0) // INTERNET_OPTION_SETTINGS_CHANGED
-	setOpt.Call(0, 37, 0, 0) // INTERNET_OPTION_REFRESH
+	refreshWininet()
 	fmt.Printf("系统代理 PAC 已切换: %s\n", full)
 	return full
+}
+
+// clearRegistryPAC 删除系统 PAC 配置（AutoConfigURL）并广播刷新，用于"关闭代理"。
+// 只删 PAC 项，不动 ProxyEnable/ProxyServer 等静态代理设置——那些不是 xpilot 写的。
+func clearRegistryPAC() {
+	hideWin(exec.Command("reg", "delete", RegProxyKey, "/v", "AutoConfigURL", "/f")).Run()
+	hideWin(exec.Command("reg", "add", RegProxyKey, "/v", "AutoDetect", "/t", "REG_DWORD", "/d", "0", "/f")).Run()
+	refreshWininet()
+	fmt.Println("系统代理 PAC 已清除")
 }
 
 // main 是常驻入口：启动即拉起 Web 控制台、PAC 服务与调度循环，之后一直在后台运行。

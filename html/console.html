@@ -171,6 +171,7 @@ input:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:#93c5fd}
     <button class="hbtn" id="installBtn" hidden onclick="doInstall()">安装到桌面</button>
     <button class="hbtn" onclick="act('/api/pac-refresh')">刷新 PAC</button>
     <button class="hbtn" onclick="act('/api/open-regedit')">打开注册表</button>
+    <button class="hbtn" onclick="shutdownProxy()">关闭代理</button>
     <a class="hbtn" href="/html/xpilot-report.html" target="_blank">运行报告</a>
   </div>
 </header>
@@ -833,6 +834,24 @@ async function saveCfg(ev) {
   else alert('保存失败：' + r.error);
   refresh();
   return false;
+}
+// shutdownProxy 关闭代理：清除系统 PAC 配置并退出 xpilot 进程。
+// 确认后调用 /api/shutdown；后端先回响应再退出，所以这里能正常收到 ok。
+async function shutdownProxy() {
+  if (!confirm('将清除系统 PAC 代理配置并退出 xpilot，确认关闭？')) return;
+  let r;
+  try {
+    r = await post('/api/shutdown', {});
+  } catch (e) {
+    dead = true;
+    setOffline(true, '连不上后端，进程可能已退出');
+    alert('关闭失败：' + e);
+    return;
+  }
+  if (!r.ok) { alert('关闭失败：' + r.error); return; }
+  dead = true;
+  setOffline(true, 'xpilot 已退出，系统 PAC 代理已清除');
+  alert('已清除系统 PAC 代理配置，xpilot 正在退出。\n如需恢复代理，请重新启动 xpilot。');
 }
 async function act(u) {
   let r;

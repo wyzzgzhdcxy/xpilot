@@ -433,6 +433,7 @@ func (s *Service) newMux() *http.ServeMux {
 	mux.HandleFunc("/api/select-with-check", s.handleSelectWithCheck)
 	mux.HandleFunc("/api/default-node", s.handleDefaultNode)
 	mux.HandleFunc("/api/pac-refresh", s.handlePacRefresh)
+	mux.HandleFunc("/api/shutdown", s.handleShutdown)
 	mux.HandleFunc("/api/open-regedit", s.handleOpenRegedit)
 	mux.HandleFunc("/api/access-log-stream", s.handleAccessLogStream) // SSE：实时推送 access 日志
 	mux.HandleFunc("/api/file", s.handleFileView)
@@ -754,6 +755,26 @@ func (s *Service) handleDefaultNode(w http.ResponseWriter, r *http.Request) {
 func (s *Service) handlePacRefresh(w http.ResponseWriter, r *http.Request) {
 	s.pacURL = setRegistryPAC(DefaultPacMain)
 	writeJSON(w, map[string]interface{}{"ok": true})
+}
+
+// handleShutdown 关闭代理：先清除系统 PAC 配置，再停掉内嵌 xray，最后退出本进程。
+// 响应先写回并 flush，前端才能在页面失联前收到"已关闭"；真正的清理放在响应之后执行。
+func (s *Service) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]interface{}{"ok": true})
+	if fl, ok := w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	go func() {
+		// 留一点时间让响应发出，再改注册表并退出
+		time.Sleep(300 * time.Millisecond)
+		clearRegistryPAC()
+		s.mu.Lock()
+		s.pacURL = ""
+		s.mu.Unlock()
+		s.stopMain()
+		fmt.Println("已关闭代理，xpilot 退出")
+		os.Exit(0)
+	}()
 }
 
 // ---------- 访问日志 SSE ----------
