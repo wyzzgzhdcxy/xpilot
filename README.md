@@ -71,8 +71,11 @@ xpilot 的做法是：**定期把所有节点都真跑一遍，按实测速度�
 # 方式一：直接构建到当前目录
 go build -trimpath -ldflags "-s -w -H=windowsgui" -o xpilot.exe .
 
-# 方式二：用打包脚本（输出到 E:\application\我的工具箱）
-pwsh -File build.ps1
+# 方式二：用打包脚本（构建 + 部署到 D:\app_mgr\my）
+pwsh -File scripts/build-local.ps1
+
+# 方式三：交叉编译 Linux 版（产物在 build\dist\，不需要 Linux 机器）
+pwsh -File scripts/build-linux.ps1
 ```
 
 > `-H=windowsgui` 是关键：让程序以无控制台窗口方式运行。不加的话启动会弹一个黑框。
@@ -95,6 +98,10 @@ schtasks /create /tn xpilot /tr "E:\application\我的工具箱\xpilot.exe" /sc 
 2. 关闭系统代理的「自动检测」、把 PAC 指向 `http://127.0.0.1:6001/pac`
 3. 拉起 Web 控制台（`http://127.0.0.1:6001/`）与主实例
 4. 进入常驻循环：健康检查 + 到期选点
+
+> **跑在 Linux 上？** 数据目录是 `~/.config/xpilot/`（不是 `%AppData%`），
+> 系统代理走 GNOME 的 gsettings（没有 GNOME 环境就改用环境变量）。
+> 完整用法见 [Linux 交叉编译打包](#linux-交叉编译打包) 一节与发行包内的 `README.txt`。
 
 ### 3. 配置订阅
 
@@ -370,21 +377,31 @@ go func() {
 
 ```
 xpilot/
-├── main.go         1002 行 核心逻辑：订阅解析、TCP 测试、xray 实测、选优、配置生成、注册表
-├── service.go      1029 行 常驻服务：HTTP 路由 + 调度循环 + 选点流水线编排 + 热替换落地
-├── report.go        392 行 运行报告：单文件 HTML 生成（内联样式与条形图，离线可看）
-├── assets.go        167 行 内嵌资源释放与旧版文件迁移
-├── xraycore.go      111 行 xray-core 库的统一接入层（直接依赖 xray-core 的文件之一）
-├── main_test.go     564 行 单元测试
-├── pwa_test.go      PWA 端点集成测试（清单字段、图标可达性、Content-Type、图标白名单）
-├── console.html     681 行 Web 控制台页面（内嵌进 exe）
-├── build.ps1         78 行 打包脚本（停进程 → 构建 → 替换 → 起进程）
+├── main.go           75 行  入口：内嵌资源释放 + 数据目录 + 拉起常驻服务
+├── embed_test.go     53 行  内嵌资源清单与 //go:embed 的一致性校验
+├── app/              业务实现
+│   ├── select.go        1027 行  订阅解析、TCP 测试、xray 实测、选优、配置生成
+│   ├── service.go       1220 行  常驻服务：HTTP 路由 + 调度循环 + 选点流水线编排 + 热替换落地
+│   ├── report.go         368 行  运行报告：单文件 HTML 生成（内联样式与条形图，离线可看）
+│   ├── assets.go         180 行  内嵌资源释放与旧版文件迁移
+│   ├── xraycore.go       102 行  xray-core 库的统一接入层（直接依赖 xray-core 的文件之一）
+│   ├── xraylog.go        307 行  xray 日志接管
+│   ├── platform_windows.go  105 行  Windows 专属：注册表 PAC、netstat/taskkill、regedit
+│   ├── platform_linux.go    236 行  Linux 专属：gsettings PAC、/proc 查端口占用、无注册表时报错
+│   ├── main_test.go       665 行  单元测试
+│   ├── pwa_test.go        258 行  PWA 端点集成测试（清单字段、图标可达性、Content-Type、图标白名单）
+│   └── platform_windows_test.go  23 行  Windows 专属测试（会真实写 HKCU 注册表）
+├── scripts/
+│   ├── build-local.ps1   182 行  Windows 打包脚本（构建 → 部署到 app_output_dir）
+│   ├── build-linux.ps1   220 行  Linux 交叉编译打包脚本（ELF 校验 + tar.gz + 校验和）
+│   └── README-linux.txt   81 行  随发行包发布的 Linux 部署说明
 ├── tools/
 │   ├── pac_rewrite.js      把原始 gfwlist 版 pac 展开成简洁版
 │   ├── pac_equiv.js        两版 pac 的等价性验证（3.3 万用例）
 │   ├── bench_pac_frame.js  PAC 域名清单的渲染性能实测（Edge CDP）
 │   ├── verify_console.js   控制台页面关键行为的浏览器实测（Edge CDP）
-│   └── gen_icons/          PWA 图标生成器（程序化绘制 PNG，无外部素材依赖）
+│   ├── gen_icons/          PWA 图标生成器（程序化绘制 PNG，无外部素材依赖）
+│   └── mktar/              tar.gz 打包器（archive/tar 直接写 Unix 权限位）
 └── html/
     ├── console.html         控制台页面源文件
     ├── manifest.webmanifest PWA 应用清单
@@ -410,8 +427,22 @@ xpilot/
 - `xrayTestAll` — 实测主流程：起实例 → 延迟验证 → 下载测速
 - `pickCandidates` / `saveBestAndPick` — 候选筛选与冠军评选（含 80% 粘性逻辑）
 - `buildXrayConfig` — 节点链接 → xray JSON 配置（唯一权威来源）
-- `killPortListeners` / `portListening` / `hideWin` — Windows 进程与端口工具
-- `setRegistryPAC` / `readPacURL` — 系统代理注册表操作
+- `killPortListeners` / `portListening` / `hideWin` — 端口占用清理与端口探测（分平台实现）
+- `setRegistryPAC` / `readPacURL` — 系统代理 PAC 读写（分平台实现）
+
+**`platform_windows.go` / `platform_linux.go`** — 只有「跟操作系统打交道」的动作按平台分开，
+其余业务逻辑两个平台完全共用：
+
+| 动作 | Windows | Linux |
+|---|---|---|
+| 隐藏子进程窗口 | `syscall.SysProcAttr{HideWindow}` | 空操作（Linux 没有控制台窗口） |
+| 清理端口占用 | `netstat -ano` + `taskkill` | `/proc/net/tcp` + `/proc/<pid>/fd`（纯 Go，不依赖 fuser/lsof） |
+| 系统代理 PAC | 写 `HKCU\...\Internet Settings\AutoConfigURL` | `gsettings set org.gnome.system.proxy mode autoconfig url` |
+| 关闭自动探测 | `AutoDetect=0` | 空操作（GNOME 没有这个开关） |
+| 打开注册表 | 写 LastKey 后启动 `regedit` | 返回明确错误（Linux 没有注册表） |
+
+Linux 上没有 GNOME 桌面时（服务器 / SSH / 容器），系统代理那几步会退化成
+「只打印提示、不改设置」，并提示改用 `http_proxy` / `https_proxy` 环境变量接入。
 
 **`service.go`** — 所有带状态的东西都在这里：
 
@@ -808,30 +839,26 @@ go run ./tools/gen_icons   # 重新生成 html/icon-*.png
 
 - Go 1.27 或更高
 - Windows（依赖 `syscall` 的 `HideWindow`、`wininet.dll`、`netstat` / `taskkill` / `reg`）
+- Linux 版不需要额外依赖：纯 Go 交叉编译，产物静态链接
 
-### 一键打包（推荐）
+### Windows 一键打包（推荐）
 
 ```powershell
-pwsh -File build.ps1
+pwsh -File scripts/build-local.ps1
 ```
 
-`build.ps1` 把「停旧进程 → 构建 → 替换 → 起新进程」串成一条流水线：
+`build-local.ps1` 把「构建 → 部署」串成一条流水线：
 
-1. **检查进程**：`Get-Process -Name xpilot`，没有就跳过（不算错）。
-2. **杀进程**：`Stop-Process -Force`，然后**轮询最多 10 秒**确认它真的退出了。
-   这一步不能省 —— 进程退出与实际释放文件句柄之间有时间差，急着复制会失败。
-   超时未退就报错退出，不冒险覆盖。
-3. **构建到临时路径**：先输出到 `$env:TEMP\xpilot-build.exe`，
-   这样构建失败时目标位置不会留下一个半截文件。
-4. **原子替换**：`Move-Item -Force` 覆盖到 `E:\application\我的工具箱\xpilot.exe`。
-5. **拉起新进程**：`Start-Process` 启动，并回读 PID 确认真的起来了。
+1. **准备环境**：自动把常见的 Go 安装目录补进 PATH。
+2. **构建**：`go build -trimpath -ldflags "-s -w -H=windowsgui"`，产物落在 `build\bin\`。
+3. **部署**：拷贝到 `%app_output_dir%`（默认 `D:\app_mgr\my`），拷贝前先 `Stop-Process`
+   同名进程，避免文件被占用导致 `Access is denied`。
 
-**为什么必须先停再建**：运行中的 exe 会锁住自己的映像文件，
-直接 `go build -o` 到目标路径会报 `Access is denied`。
-旧脚本正是在这里卡住、需要人工处理，所以才改成自动化。
+常用参数：`-NoDeploy`（只打包不部署）、`-Clean`（先清空输出目录）、
+`-DeployDir D:\xxx`（自定义部署目录）、`-OutputDir dist`、`-DryRun`（只预览）。
 
-脚本文件保持 **UTF-8 with BOM + CRLF**（头部有 BOM），
-这样 Windows PowerShell 5.1 与 PowerShell 7 都能正确解析其中的中文路径。
+> 早先的根目录 `build.ps1`（停进程 → 构建 → 替换 → 起进程）已并入
+> `scripts/build-local.ps1`，不再单独维护。
 
 ### 手动构建
 
@@ -843,23 +870,82 @@ go build -o xpilot-dev.exe .
 go build -trimpath -ldflags "-s -w -H=windowsgui" -o xpilot.exe .
 ```
 
+### Linux 交叉编译打包
+
+```powershell
+pwsh -File scripts/build-linux.ps1
+```
+
+纯 Go 交叉编译，**不需要 Docker / WSL / Linux 机器**，产物直接传上去就能跑。
+
+| 参数 | 作用 |
+|---|---|
+| `-Arch amd64\|arm64` | 只构建一个架构（默认 amd64 + arm64 都构建） |
+| `-Clean` | 先删掉输出目录里的旧产物 |
+| `-OutputDir dist` | 自定义输出目录（默认 `build\dist`） |
+| `-DryRun` | 只打印要做什么，不实际执行 |
+
+输出目录里的产物：
+
+| 文件 | 说明 |
+|---|---|
+| `xpilot-linux-amd64` / `xpilot-linux-arm64` | 裸 ELF，scp 过去就能跑 |
+| `xpilot-linux-amd64.tar.gz` / `xpilot-linux-arm64.tar.gz` | 发行包：`xpilot`（0755）+ `README.txt`（部署说明） |
+| `SHA256SUMS` | 上面这些文件的 SHA256 校验和 |
+
+打包要点：
+
+- **静态链接**：`CGO_ENABLED=0`，不依赖目标机的 glibc 版本。
+- **不加 `-H=windowsgui`**：那是 PE 的 GUI 子系统标记，对 ELF 没有意义。
+- **权限位**：Windows 自带的 `tar` 打包出来的文件全是 0666、没有可执行位，
+  所以权限位由 `tools/mktar`（`archive/tar`）直接写进归档 ——
+  Linux 上解压即可执行，不用再 `chmod +x`。
+- **架构校验**：脚本检查产物的 ELF 魔数与 `e_machine`，
+  挡住「GOARCH 没生效」这类交叉编译翻车。
+- **可复现**：归档内条目排序固定、时间戳归零，同一份输入每次打出来的包字节一致。
+
+Linux 上跑起来：
+
+```bash
+tar xzf xpilot-linux-amd64.tar.gz
+./xpilot-linux-amd64/xpilot
+```
+
+端口与 Windows 版一致：Web 控制台 `6001`、代理 `10808`。
+数据目录按 XDG 规范落在 `~/.config/xpilot/`（不再是 `%AppData%`）。
+
+Linux 上的「系统代理」是 GNOME 桌面环境的概念，不是内核概念：
+
+- 有 GNOME 会话（装了 `org.gnome.system.proxy` schema）→ 程序用 `gsettings`
+  自动把系统代理设成 PAC 模式；
+- 服务器 / SSH / 容器没有 GNOME → 程序不动系统代理，只在日志里打印提示，
+  改用 `http_proxy` / `https_proxy` 环境变量指向 `127.0.0.1:10808` 即可。
+
+发行包内的 `README.txt` 写了完整用法：数据目录、代理接入方式、
+systemd 开机自启、常见问题排查。
+
 ### 关于编译参数
 
 | 参数 | 作用 |
 |---|---|
 | `-trimpath` | 去掉二进制里的本地绝对路径，让构建可复现 |
 | `-ldflags "-s -w"` | 去掉符号表与调试信息，体积能小几 MB |
-| `-H=windowsgui` | 标记为 GUI 子系统程序，运行时不弹控制台窗口 |
+| `-H=windowsgui` | 标记为 GUI 子系统程序，运行时不弹控制台窗口（仅 Windows） |
+| `CGO_ENABLED=0` | 关闭 cgo，产出静态链接的可执行文件（仅 Linux 发行版） |
 
 ### 注意
 
-- 构建产物约 **62.6 MB**——绝大部分是内嵌的 `geoip.dat`（19.8 MB）+ `geosite.dat`（10.5 MB）+ xray-core 全部协议模块。
+- 构建产物约 **60 MB**——绝大部分是内嵌的 `geoip.dat`（19.8 MB）+ `geosite.dat`（10.5 MB）+ xray-core 全部
+  协议模块。Linux 版压成 tar.gz 后约 20 MB。
 - exe 运行时如果被占用，`go build` 会报 `Access is denied`。
-  手动构建时先退出正在运行的 xpilot；用 `build.ps1` 则它已代为处理。
+  手动构建时先退出正在运行的 xpilot；用 `build-local.ps1` 则它已代为处理。
 - `html/` 下的 PWA 资源（`manifest.webmanifest` / `sw.js` / 5 个图标）在构建时必须齐全，
   否则 `//go:embed` 会编译失败。缺了就跑 `go run ./tools/gen_icons` 重新生成图标。
   `html/` 下的其余文件（`console.html` / `pac` / `geoip.dat` / `geosite.dat`）同样必须齐全，
   `pac` 若确实没有，会把内置模板释放出去。
+- Windows 版与 Linux 版共用同一份业务代码，只有系统相关的几个动作按构建标签分开实现：
+  `app/platform_windows.go`（注册表 PAC、`netstat`/`taskkill`、`regedit`）与
+  `app/platform_linux.go`（gsettings PAC、`/proc` 查端口占用、无注册表时的明确报错）。
 
 ---
 
@@ -877,7 +963,7 @@ gofmt -l .                # 检查格式
 | 测试 | 覆盖内容 |
 |---|---|
 | `TestReportHTML` | 用假数据渲染报告，验证各关键区块（统计、图表、明细表、徽章）都存在 |
-| `TestRegistryPAC` | 真实读写 `HKCU` 注册表，验证 PAC 地址拼接与旧随机串剥离 |
+| `TestRegistryPAC` | 真实读写 `HKCU` 注册表，验证 PAC 地址拼接与旧随机串剥离（**仅 Windows**，放在 `platform_windows_test.go` 里） |
 | `TestXrayTestAllFakeNodes` | 用假节点跑通 `xrayTestAll` 全流程：实例创建、验证失败路径、实例回收。不依赖外网 |
 | `TestParseAccessLines` | 访问日志解析：`->` 与 `>>` 两种箭号、`tcp:` 前缀、嗅探出的 `//域名`、rejected、无 detour、无法识别的行跳过 |
 | `TestTailFile` | 文件末尾读取：正常读全、超限截尾并丢弃半行、文件不存在报错 |

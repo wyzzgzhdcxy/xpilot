@@ -51,21 +51,6 @@ func TestReportHTML(t *testing.T) {
 	}
 }
 
-// setRegistryPAC 会真实写入 HKCU 注册表——写入后读回验证（含随机参数与旧参数剥离）。
-func TestRegistryPAC(t *testing.T) {
-	setRegistryPAC(DefaultPacMain + "?stale")
-	got := readPacURL()
-	if !strings.HasPrefix(got, DefaultPacMain+"?") || strings.Contains(got, "stale") {
-		t.Fatalf("AutoConfigURL 读回 %q，应为主 PAC 地址 + 新随机参数", got)
-	}
-	setRegistryPAC(DefaultPacMain)
-	got = readPacURL()
-	if !strings.HasPrefix(got, DefaultPacMain+"?") {
-		t.Fatalf("AutoConfigURL 读回 %q", got)
-	}
-	t.Logf("注册表 PAC 读写正常，当前指向: %s", got)
-}
-
 // 用假节点跑通 xrayTestAll 全流程：内存实例创建、协议验证失败路径、实例回收。
 // 不依赖外网、不碰真实订阅。
 func TestXrayTestAllFakeNodes(t *testing.T) {

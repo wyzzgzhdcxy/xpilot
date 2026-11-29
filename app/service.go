@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -294,7 +293,7 @@ func (s *Service) StartMainFromConfig() error {
 // EnsurePAC 启动自检：AutoDetect 保持关闭；把 PAC 指向主端口并刷新随机串
 // （被其他软件删掉时恢复，手改过的 PAC 规则也随之生效）。只在启动时做一次。
 func (s *Service) EnsurePAC() {
-	hideWin(exec.Command("reg", "add", RegProxyKey, "/v", "AutoDetect", "/t", "REG_DWORD", "/d", "0", "/f")).Run()
+	disableAutoDetect()
 	s.pacURL = setRegistryPAC(DefaultPacMain)
 }
 
@@ -377,16 +376,6 @@ func (s *Service) iconHandler(w http.ResponseWriter, r *http.Request) {
 	// 图标是内容不变的静态资源，可以放心让浏览器缓存一段时间。
 	w.Header().Set("Cache-Control", "public, max-age=86400")
 	w.Write(data)
-}
-
-// openRegedit 写入注册表编辑器的 LastKey 并启动 regedit，
-// 打开后直接定位到系统代理 PAC 所在的注册表位置。
-// 注意：LastKey 只在 regedit 启动时读取，regedit 已开着时需先关闭它再点。
-func (s *Service) openRegedit() error {
-	const appletsKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Applets\Regedit`
-	const lastKey = `计算机\HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
-	hideWin(exec.Command("reg", "add", appletsKey, "/v", "LastKey", "/t", "REG_SZ", "/d", lastKey, "/f")).Run()
-	return exec.Command("regedit").Start()
 }
 
 func (s *Service) handleOpenRegedit(w http.ResponseWriter, r *http.Request) {

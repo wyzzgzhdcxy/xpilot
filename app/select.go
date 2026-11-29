@@ -24,13 +24,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -1056,40 +1054,6 @@ func buildXrayConfig(link string, port int, withRouting bool, accessLog, errorLo
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-// hideWin 给子进程加隐藏窗口标志。xpilot 是无控制台的后台程序，
-// 不加的话每次调用 reg/netstat/taskkill 都会弹出一个黑色控制台窗口。
-func hideWin(c *exec.Cmd) *exec.Cmd {
-	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
-	return c
-}
-
-// killPortListeners 结束占用指定端口监听的进程（用于重启旧的 xray 实例）。
-func killPortListeners(port int) {
-	out, err := hideWin(exec.Command("netstat", "-ano")).Output()
-	if err != nil {
-		return
-	}
-	killed := make(map[string]bool)
-	for _, ln := range strings.Split(string(out), "\n") {
-		if !strings.Contains(ln, "LISTENING") {
-			continue
-		}
-		if !strings.Contains(ln, fmt.Sprintf(":%d ", port)) && !strings.Contains(ln, fmt.Sprintf(":%d]", port)) {
-			continue
-		}
-		fields := strings.Fields(ln)
-		if len(fields) == 0 {
-			continue
-		}
-		pid := fields[len(fields)-1]
-		if pid == "0" || killed[pid] {
-			continue
-		}
-		killed[pid] = true
-		hideWin(exec.Command("taskkill", "/F", "/PID", pid)).Run()
-	}
-}
-
 // PortListening 检查本地端口是否已有进程在监听。
 func PortListening(port int) bool {
 	c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 500*time.Millisecond)
@@ -1125,23 +1089,10 @@ func verifyOutbound(port int) error {
 }
 
 // ---------- 系统代理 PAC ----------
-
-const RegProxyKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
+// Windows 与 Linux 的实现不同（注册表 vs gsettings），
+// 已按构建标签拆到 platform_windows.go / platform_linux.go。
 
 const pacDrainPeriod = 2 * time.Second // PAC 切换后留给客户端收尾旧连接的时间
-
-// readPacURL 读当前注册表里的 AutoConfigURL。
-func readPacURL() string {
-	out, err := hideWin(exec.Command("reg", "query", RegProxyKey, "/v", "AutoConfigURL")).Output()
-	if err != nil {
-		return ""
-	}
-	f := strings.Fields(string(out))
-	if len(f) >= 3 {
-		return f[len(f)-1]
-	}
-	return ""
-}
 
 // randHex 生成 n 位随机十六进制字符串。
 func randHex(n int) string {
@@ -1152,38 +1103,5 @@ func randHex(n int) string {
 
 // pacRole 判断当前 AutoConfigURL 指向主还是从 PAC（忽略随机参数）。
 // 返回 "main"、"slave"，无法识别（被删/被改成无关值）时返回 ""。
-
-// refreshWininet 通知 WinINET 代理设置已变化，让浏览器等客户端立即重新读取。
-func refreshWininet() {
-	wininet := syscall.NewLazyDLL("wininet.dll")
-	setOpt := wininet.NewProc("InternetSetOptionW")
-	setOpt.Call(0, 39, 0, 0) // INTERNET_OPTION_SETTINGS_CHANGED
-	setOpt.Call(0, 37, 0, 0) // INTERNET_OPTION_REFRESH
-}
-
-// setRegistryPAC 把 AutoConfigURL 指向指定 PAC 并广播刷新。
-// 每次写入都附加新的随机参数：URL 变化强制浏览器重新拉取 PAC，
-// 这样手动修改过的 PAC 规则（加分流等）最迟在下一轮运行就会生效。
-func setRegistryPAC(pacURL string) string {
-	// 剥掉可能残留的旧参数，避免出现连续两个问号
-	if i := strings.IndexByte(pacURL, '?'); i >= 0 {
-		pacURL = pacURL[:i]
-	}
-	full := pacURL + "?" + randHex(12)
-	hideWin(exec.Command("reg", "add", RegProxyKey, "/v", "AutoDetect", "/t", "REG_DWORD", "/d", "0", "/f")).Run()
-	hideWin(exec.Command("reg", "add", RegProxyKey, "/v", "AutoConfigURL", "/t", "REG_SZ", "/d", full, "/f")).Run()
-	refreshWininet()
-	fmt.Printf("系统代理 PAC 已切换: %s\n", full)
-	return full
-}
-
-// clearRegistryPAC 删除系统 PAC 配置（AutoConfigURL）并广播刷新，用于"关闭代理"。
-// 只删 PAC 项，不动 ProxyEnable/ProxyServer 等静态代理设置——那些不是 xpilot 写的。
-func clearRegistryPAC() {
-	hideWin(exec.Command("reg", "delete", RegProxyKey, "/v", "AutoConfigURL", "/f")).Run()
-	hideWin(exec.Command("reg", "add", RegProxyKey, "/v", "AutoDetect", "/t", "REG_DWORD", "/d", "0", "/f")).Run()
-	refreshWininet()
-	fmt.Println("系统代理 PAC 已清除")
-}
 
 // main 是常驻入口：启动即拉起 Web 控制台、PAC 服务与调度循环，之后一直在后台运行。
