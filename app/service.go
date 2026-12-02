@@ -440,6 +440,12 @@ func (s *Service) newMux() *http.ServeMux {
 	mux.HandleFunc("/api/open-regedit", s.handleOpenRegedit)
 	mux.HandleFunc("/api/access-log-stream", s.handleAccessLogStream) // SSE：实时推送 access 日志
 	mux.HandleFunc("/api/file", s.handleFileView)
+	// 运行报告每次选点都会被覆盖写，禁止浏览器缓存：否则点「运行报告」命中的是旧缓存，
+	// 看到的还是上一次（甚至几天前）的内容。
+	mux.HandleFunc("/html/xpilot-report.html", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+		http.ServeFile(w, r, filepath.Join(s.htmlDir, "xpilot-report.html"))
+	})
 	mux.Handle("/html/", http.StripPrefix("/html/", http.FileServer(http.Dir(s.htmlDir))))
 	return mux
 }
@@ -873,6 +879,8 @@ func (s *Service) runSelection() {
 	s.mu.Unlock()
 
 	start := time.Now()
+	// 每次选点都重置报告数据，避免把上一轮（甚至上一个进程）的订阅/节点混进本次报告。
+	RunReport = reportData{Started: start}
 	winner, m, err := s.selectBest(cfg)
 	dur := time.Since(start)
 
@@ -881,6 +889,8 @@ func (s *Service) runSelection() {
 		fmt.Printf("选点失败: %v\n", err)
 		s.fallbackDefaultNode()
 	}
+	// 无论成败都覆盖写报告：失败时也要能看到本次拉取/实测结果，而不是停留在上一次成功的旧报告。
+	RunReport.writeHTML(s.htmlDir)
 
 	info := runInfo{Time: start, DurationS: dur.Seconds(), Winner: winner, Metrics: m}
 	if err != nil {
@@ -1112,7 +1122,6 @@ func (s *Service) selectBest(cfg appConfig) (winner string, m *metrics, err erro
 		return "", nil, fmt.Errorf("没有任何节点通过 xray 实测")
 	}
 	RunReport.setWinner(w.link)
-	RunReport.writeHTML(s.htmlDir)
 	s.applyWinner(w, curAddr)
 	return fmt.Sprintf("%s（%s，%.0fms，%s）", w.name, w.addr, w.latencyMs, w.speedText), metricsOf(w), nil
 }

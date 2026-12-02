@@ -36,12 +36,29 @@ const (
 	DefaultPacMain = "http://127.0.0.1:6001/pac"
 )
 
+// 拉订阅固定直连，不读 HTTP_PROXY/HTTPS_PROXY：xpilot 自己就是代理，若进程环境里
+// 带着 127.0.0.1:10808（从配了代理变量的终端启动时很常见），请求会绕回本机主实例。
+// 当前节点一旦失效，订阅就永远拉不到，选点彻底卡死。直连失败再由 fetchBody 借主实例兜底。
 var httpClient = &http.Client{
 	Timeout:   30 * time.Second,
-	Transport: &http.Transport{Proxy: http.ProxyFromEnvironment},
+	Transport: &http.Transport{},
 }
 
 func fetchBody(rawURL string) (string, error) {
+	body, err := fetchOnce(httpClient, rawURL)
+	if err == nil {
+		return body, nil
+	}
+	// 直连失败多为订阅站被墙：改走本地主实例再试一次，主实例没起来会立即连接失败。
+	fmt.Printf("  直连失败(%v)，改用本地代理重试\n", err)
+	body, err2 := fetchOnce(proxyClient(FixedMainPort, 15*time.Second), rawURL)
+	if err2 != nil {
+		return "", fmt.Errorf("%v；经本地代理重试失败: %v", err, err2)
+	}
+	return body, nil
+}
+
+func fetchOnce(client *http.Client, rawURL string) (string, error) {
 	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return "", err
@@ -49,7 +66,7 @@ func fetchBody(rawURL string) (string, error) {
 	// v2rayN UA 保证机场返回 base64 格式而不是 clash YAML
 	req.Header.Set("User-Agent", "v2rayN/6.45")
 
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}

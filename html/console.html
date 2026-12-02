@@ -171,7 +171,7 @@ input:focus,textarea:focus{outline:2px solid #bfdbfe;border-color:#93c5fd}
     <button class="hbtn" onclick="act('/api/pac-refresh')">刷新 PAC</button>
     <button class="hbtn" onclick="act('/api/open-regedit')">打开注册表</button>
     <button class="hbtn" onclick="shutdownProxy()">关闭代理</button>
-    <a class="hbtn" href="/html/xpilot-report.html" target="_blank">运行报告</a>
+    <a class="hbtn" href="/html/xpilot-report.html" target="_blank" onclick="this.href='/html/xpilot-report.html?t='+Date.now()">运行报告</a>
   </div>
 </header>
 <div id="offlineBar">
