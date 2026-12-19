@@ -22,6 +22,8 @@
         <span>开始 {{ fmtTime(report.started) }}</span>
         <span>耗时 {{ durationText(report.durationSec) }}</span>
         <span>协议过滤 {{ report.proto || '—' }}</span>
+        <span>国家筛选 {{ countryText(report.country) }}</span>
+        <span v-if="report.latencyURL">探测 {{ report.latencyURL }}（超时 {{ report.maxLatencyMs || '—' }}ms）</span>
         <span class="pill" :class="report.ok ? 'live' : 'fail'">{{ report.ok ? '成功' : '失败' }}</span>
       </div>
       <div v-if="report.error" class="report-error">{{ report.error }}</div>
@@ -40,6 +42,9 @@
         <div class="report-stat"><b>{{ report.deduped }}</b><span>去重后</span></div>
         <div class="report-stat"><b>{{ report.tcpPassed }}</b><span>TCP 连通</span></div>
         <div class="report-stat"><b>{{ report.verified }}</b><span>xray 验证通过</span></div>
+        <div class="report-stat"><b class="bad">{{ tcpFailed }}</b><span>TCP 不通</span></div>
+        <div class="report-stat"><b class="bad">{{ xrayFailed }}</b><span>xray 验证失败</span></div>
+        <div class="report-stat"><b class="bad">{{ downloadFailed }}</b><span>下载失败</span></div>
       </div>
 
       <template v-if="report.subs && report.subs.length">
@@ -90,28 +95,34 @@
             <tr><th>#</th><th>节点</th><th>服务器</th><th>TCP</th><th>延迟</th><th>丢包率</th><th>下载速度</th><th>状态</th></tr>
           </thead>
           <tbody>
-            <tr v-for="(n, i) in sortedNodes" :key="i" :class="{ winner: n.winner }">
-              <td>{{ i + 1 }}</td>
-              <td class="name" :title="n.name">{{ n.name }}</td>
-              <td class="addr">{{ n.addr || '(无法解析地址)' }}</td>
-              <td>{{ n.tcpText || '-' }}</td>
-              <td>
-                {{ latText(n) }}
-                <div v-if="n.xrayTested && n.latencyOk" class="mini-bar">
-                  <i :style="{ width: latPct(n.latencyMs) + '%', background: latColor(n.latencyMs) }"></i>
-                </div>
-              </td>
-              <td>{{ lossText(n) }}</td>
-              <td>
-                {{ speedLabel(n) }}
-                <div v-if="n.speedBps > 0" class="mini-bar">
-                  <i :style="{ width: speedPct(n.speedBps) + '%', background: n.winner ? '#16a34a' : '#3b82f6' }"></i>
-                </div>
-              </td>
-              <td>
-                <span class="badge" :class="nodeStatus(n).cls" :title="nodeStatus(n).title || ''">{{ nodeStatus(n).text }}</span>
-              </td>
-            </tr>
+            <template v-for="(n, i) in sortedNodes" :key="i">
+              <tr :class="{ winner: n.winner }">
+                <td>{{ i + 1 }}</td>
+                <td class="name" :title="n.name">{{ n.name }}</td>
+                <td class="addr">{{ n.addr || '(无法解析地址)' }}</td>
+                <td>{{ n.tcpText || '-' }}</td>
+                <td>
+                  {{ latText(n) }}
+                  <div v-if="n.xrayTested && n.latencyOk" class="mini-bar">
+                    <i :style="{ width: latPct(n.latencyMs) + '%', background: latColor(n.latencyMs) }"></i>
+                  </div>
+                </td>
+                <td>{{ lossText(n) }}</td>
+                <td>
+                  {{ speedLabel(n) }}
+                  <div v-if="n.speedBps > 0" class="mini-bar">
+                    <i :style="{ width: speedPct(n.speedBps) + '%', background: n.winner ? '#16a34a' : '#3b82f6' }"></i>
+                  </div>
+                </td>
+                <td>
+                  <span class="badge" :class="nodeStatus(n).cls" :title="nodeStatus(n).title || ''">{{ nodeStatus(n).text }}</span>
+                </td>
+              </tr>
+              <tr v-if="failureReason(n)" class="reason-row">
+                <td></td>
+                <td colspan="7" class="reason-cell">失败原因：{{ failureReason(n) }}</td>
+              </tr>
+            </template>
           </tbody>
         </table>
       </template>
@@ -232,6 +243,13 @@ const sortedNodes = computed(() => {
   })
 })
 
+const tcpFailed = computed(() => nodes.value.filter(n => !n.tcpOk).length)
+const xrayFailed = computed(() => nodes.value.filter(n => n.xrayTested && !n.latencyOk).length)
+const downloadFailed = computed(() => nodes.value.filter(n => {
+  const e = n.errText || ''
+  return e.startsWith('下载失败') || e.startsWith('下载测速失败')
+}).length)
+
 function latPct(ms) {
   return Math.max(0, Math.min(100, 100 * ms / maxLat.value))
 }
@@ -262,13 +280,28 @@ function durationText(sec) {
   const s = Math.round(sec % 60)
   return m + ' 分 ' + s + ' 秒'
 }
+function countryText(c) {
+  return c === 'us' ? '美国' : c === 'jp' ? '日本' : '全部'
+}
 function nodeStatus(n) {
   if (n.winner) return { cls: 'b-final', text: '最终节点' }
   if ((n.errText || '').startsWith('下载失败')) return { cls: 'b-fail', text: '下载失败', title: n.errText }
   if (n.candidate) return { cls: 'b-cand', text: '候选' }
   if (n.xrayTested && n.latencyOk) return { cls: 'b-ok', text: '通过' }
   if (n.xrayTested) return { cls: 'b-fail', text: '验证失败', title: n.errText }
+  if (n.errText) return { cls: 'b-fail', text: '失败', title: n.errText }
   if (!n.tcpOk) return { cls: 'b-gray', text: 'TCP 不通' }
   return { cls: 'b-gray', text: '未验证' }
+}
+
+// failureReason 返回给用户看的失败原因：优先展示后端记录的具体错误，
+// 老报告没有 TCP 详细错误时退回通用文案。
+function failureReason(n) {
+  if (n.winner) return ''
+  if (!n.tcpOk) return n.tcpErr || 'TCP 连接失败'
+  if (n.errText) return n.errText
+  if (n.xrayTested && !n.latencyOk) return 'xray 验证失败'
+  if (!n.xrayTested) return '未进行 xray 验证'
+  return ''
 }
 </script>

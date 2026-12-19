@@ -17,6 +17,8 @@ import (
 // 用假数据写入报告数据库，验证报告 JSON 与 SQLite 读写都正常。
 func TestReportStoredInSQLite(t *testing.T) {
 	RunReport = reportData{Started: time.Now().Add(-time.Minute), proto: "vless"}
+	RunReport.latencyURL = "https://github.com/robots.txt"
+	RunReport.maxLatencyMs = 1000
 	RunReport.addSub("https://example.com/sub?token=a", 3, "")
 	RunReport.addSub("https://bad.example.com/sub", 0, "HTTP 503: boom")
 	RunReport.setFetch("vless", 5, 3, 1, 1)
@@ -70,6 +72,9 @@ func TestReportStoredInSQLite(t *testing.T) {
 		t.Errorf("报告统计不符: winner=%q raw=%d deduped=%d verified=%d subs=%d/%d",
 			got.Winner, got.TotalRaw, got.Deduped, got.Verified, got.SubsOK, got.SubsTotal)
 	}
+	if got.LatencyURL != "https://github.com/robots.txt" || got.MaxLatencyMs != 1000 {
+		t.Errorf("报告探测配置不符: url=%q timeout=%d", got.LatencyURL, got.MaxLatencyMs)
+	}
 	seen := map[string]reportNodeView{}
 	for _, n := range got.Nodes {
 		seen[n.Name] = n
@@ -80,7 +85,7 @@ func TestReportStoredInSQLite(t *testing.T) {
 	if b := seen["节点乙"]; b.Winner || !b.LatencyOK || b.LatencyMs != 210 || !b.Candidate {
 		t.Errorf("节点乙报告数据不符: %+v", b)
 	}
-	if c := seen["节点丙"]; c.XrayTested || c.LatencyOK || c.LatencyMs != 0 || c.TCPOK {
+	if c := seen["节点丙"]; c.XrayTested || c.LatencyOK || c.LatencyMs != 0 || c.TCPOK || c.TCPErr != "refused" {
 		t.Errorf("节点丙报告数据不符: %+v", c)
 	}
 }

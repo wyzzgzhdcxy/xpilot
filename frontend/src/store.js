@@ -19,6 +19,7 @@ export const state = reactive({
   nextRun: '',
   currentAddr: '',
   current: null,
+  currentLink: '',
   offline: false,
   offlineReason: '',
   // PAC 页按需重新加载：标题栏「刷新 PAC」成功后自增，已挂载的 PAC 页据此重新拉取文件。
@@ -56,6 +57,7 @@ export async function refresh() {
     state.nextRun = s.nextRun || ''
     state.currentAddr = s.currentAddr || ''
     state.current = s.current || null
+    state.currentLink = s.currentLink || ''
   } finally {
     refreshing = false
   }

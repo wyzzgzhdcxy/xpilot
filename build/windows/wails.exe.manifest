@@ -15,9 +15,10 @@
     <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
         <security>
             <requestedPrivileges>
-                <!-- xpilot 只写 HKCU 的 PAC 配置，不需要管理员权限；
-                     保持 asInvoker，避免每次开机自启都弹 UAC。 -->
-                <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+                <!-- 与其他自研 Wails v3 应用保持一致：强制管理员权限启动，
+                     避免共享 WebView2 用户数据目录时因进程完整性级别不同导致
+                     WebView2 环境冲突（例如输入框无法输入）。 -->
+                <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
             </requestedPrivileges>
         </security>
     </trustInfo>

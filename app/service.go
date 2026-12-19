@@ -25,6 +25,7 @@ import (
 
 type appConfig struct {
 	Proto             string   `json:"proto"`
+	Country           string   `json:"country"` // all / us / jp：选点时限定节点国家
 	SubscribeURLs     []string `json:"subscribeURLs"`
 	DefaultNodeLink   string   `json:"defaultNodeLink"`
 	Top               int      `json:"top"`
@@ -69,6 +70,7 @@ const (
 func defaultConfig() appConfig {
 	return appConfig{
 		Proto:              "vless",
+		Country:            CountryAll,
 		SubscribeURLs:      []string{},
 		DefaultNodeLink:    "",
 		Top:                5,
@@ -126,6 +128,9 @@ func validateConfig(c appConfig) string {
 			return fmt.Sprintf("%s不合法：%d 超出允许范围 %d ~ %d", r.name, r.val, r.min, r.max)
 		}
 	}
+	if !validCountryFilter(c.Country) {
+		return fmt.Sprintf("节点国家筛选不合法：%q（只支持 all / us / jp）", c.Country)
+	}
 	return ""
 }
 
@@ -140,6 +145,10 @@ func loadConfig(dir string) appConfig {
 	if err == nil && json.Unmarshal(data, &cfg) != nil {
 		fmt.Println("xpilot.json 解析失败，使用默认配置")
 		cfg = defaultConfig()
+	}
+	cfg.Country = normalizeCountry(cfg.Country)
+	if !validCountryFilter(cfg.Country) {
+		cfg.Country = CountryAll
 	}
 	// 环境变量覆盖 + "对外监听必须带令牌"的兜底。
 	// 环境变量优先级高于网页上的设置：两者同时存在时以环境变量为准，
@@ -218,6 +227,10 @@ type Service struct {
 	cfgDir   string
 	pacURL   string
 	webFS    fs.FS // Vite 构建产物 frontend/dist（main 包注入，内存提供，不落盘）
+	// currentLink 是当前主实例使用的节点原始分享链接（用于状态页二维码 / 手机扫码导入）。
+	currentLink string
+	// countryMatcher 负责国家筛选：名称判断 + DNS 解析 + 本地 geoip.dat 查询。
+	countryMatcher *countryMatcher
 	// reportStore 是选点报告的 SQLite 存储；初始化失败时为 nil（选点仍可正常进行，只是不落报告）。
 	reportStore *ReportStore
 
@@ -309,6 +322,7 @@ func NewService(baseDir string) *Service {
 	os.MkdirAll(s.cfgDir, 0o755)
 	s.pacURL = readPacURL()
 	s.cfg = loadConfig(s.cfgDir)
+	s.currentLink = readCurrentNodeLink(s.cfgDir)
 	if store, err := OpenReportStore(filepath.Join(baseDir, "reports.db")); err == nil {
 		s.reportStore = store
 	} else {
@@ -317,6 +331,7 @@ func NewService(baseDir string) *Service {
 	if err := os.MkdirAll(s.htmlDir, 0o755); err != nil {
 		fmt.Printf("创建 html 目录失败: %v\n", err)
 	}
+	s.countryMatcher = newCountryMatcher(filepath.Join(s.htmlDir, "geoip.dat"))
 	// 启动时把 xpilot-select.log 末尾的反序列化进内存历史，让界面与文件保持一致。
 	// （进程退出时内存会丢，盘里继续,这是显式的"界面不丢历史"能力。）
 	s.loadSelectHistory()
@@ -716,7 +731,7 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		s.mu.Lock()
-		cfg, last, running, stage, pacURL := s.cfg, s.lastRun, s.running, s.stage, s.pacURL
+		cfg, last, running, stage, pacURL, currentLink := s.cfg, s.lastRun, s.running, s.stage, s.pacURL, s.currentLink
 		// 深拷贝一份：锁外 json.Encode 会遍历这个切片，
 		// 若与并发 appendHistory 撞上，可能读到正在被改写的底层数组。
 		hist := make([]runInfo, len(s.history))
@@ -736,6 +751,7 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 			"historyLimit": HistoryLimit,
 			"current":      currentMetrics(hist, last),
 			"pacURL":       pacURL,
+			"currentLink":  currentLink,
 			"lanPacURLs":   s.lanPacURLs(),
 			"nextRun":      nextRun,
 			"currentAddr":  currentNodeAddr(s.cfgDir),
@@ -1134,7 +1150,7 @@ func (s *Service) runSelection() {
 
 	start := time.Now()
 	// 每次选点都重置报告数据，避免把上一轮（甚至上一个进程）的订阅/节点混进本次报告。
-	RunReport = reportData{Started: start}
+	RunReport = reportData{Started: start, latencyURL: cfg.LatencyURL, maxLatencyMs: cfg.MaxLatencyMS, country: normalizeCountry(cfg.Country)}
 	winner, m, err := s.selectBest(cfg)
 	dur := time.Since(start)
 
@@ -1298,6 +1314,8 @@ func (s *Service) selectBest(cfg appConfig) (winner string, m *metrics, err erro
 	}
 
 	totalRaw, failed := 0, 0
+	countryRemoved := 0
+	country := normalizeCountry(cfg.Country)
 	var allLinks []string
 	s.setStage("拉取订阅中")
 	for _, u := range cfg.SubscribeURLs {
@@ -1318,12 +1336,27 @@ func (s *Service) selectBest(cfg appConfig) (winner string, m *metrics, err erro
 			}
 		}
 		links = links[:kept]
+		if country != CountryAll {
+			matcher := s.countryMatcher
+			if matcher == nil {
+				matcher = newCountryMatcher(filepath.Join(s.htmlDir, "geoip.dat"))
+			}
+			keptLinks, removed := matcher.FilterLinks(links, country)
+			if removed > 0 {
+				countryRemoved += removed
+				fmt.Printf("  国家筛选（%s）：保留 %d 个，移除 %d 个\n", countryLabel(country), len(keptLinks), removed)
+			}
+			links = keptLinks
+		}
 		fmt.Printf("  获取到 %d 个 %s 节点\n", len(links), protoName(cfg.Proto))
 		RunReport.addSub(u, len(links), "")
 		totalRaw += len(links)
 		allLinks = append(allLinks, links...)
 	}
 	if totalRaw == 0 {
+		if country != CountryAll && countryRemoved > 0 {
+			return "", nil, fmt.Errorf("没有符合国家筛选（%s）的节点：已移除 %d 个其他地区节点", countryLabel(country), countryRemoved)
+		}
 		return "", nil, fmt.Errorf("没有获取到任何节点（%d 个订阅失败）", failed)
 	}
 
@@ -1379,6 +1412,9 @@ func (s *Service) selectBest(cfg appConfig) (winner string, m *metrics, err erro
 		downloadSize: cfg.DownloadSizeMB * 1024 * 1024,
 		top:          cfg.Top,
 		onStage:      s.setStage,
+		onNodeStartError: func(link string, err error) {
+			RunReport.setNodeError(link, "创建测试实例失败："+err.Error())
+		},
 	})
 	if err != nil {
 		return "", nil, err
@@ -1459,6 +1495,13 @@ func (s *Service) applyWinner(w nodeResult, curAddr string) {
 	} else {
 		if sameNode {
 			fmt.Println("最优节点与当前一致，无需切换")
+			// 旧版本升级上来可能还没有 current-node.txt：从当前 config.json 反解一份，
+			// 保证状态页能立刻显示二维码。已有链接时保持不动（同一地址也可能换了凭据）。
+			if s.currentNodeLink() == "" {
+				if link := nodeLinkFromConfig(s.cfgDir); link != "" {
+					s.setCurrentLink(link)
+				}
+			}
 			return
 		}
 		if err := s.swapMainOutbound(w.link); err != nil {
@@ -1476,6 +1519,28 @@ func (s *Service) applyWinner(w nodeResult, curAddr string) {
 	// 回写当前节点的启动配置（config.json 的 outbounds 已指向新节点）
 	if cfgJSON, err := buildXrayConfig(w.link, FixedMainPort, true, filepath.Join(s.LogDir, "xpilot-access.log"), filepath.Join(s.LogDir, "xpilot-error.log")); err == nil {
 		os.WriteFile(filepath.Join(s.cfgDir, "config.json"), cfgJSON, 0o644)
+	}
+	s.setCurrentLink(w.link)
+}
+
+// currentNodeLink 返回当前主实例使用的节点分享链接。
+func (s *Service) currentNodeLink() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.currentLink
+}
+
+// setCurrentLink 更新当前节点链接并持久化到 config/current-node.txt。
+func (s *Service) setCurrentLink(link string) {
+	link = sanitizeNodeLink(strings.TrimSpace(link))
+	if link == "" {
+		return
+	}
+	s.mu.Lock()
+	s.currentLink = link
+	s.mu.Unlock()
+	if err := writeCurrentNodeLink(s.cfgDir, link); err != nil {
+		fmt.Printf("保存当前节点链接失败: %v\n", err)
 	}
 }
 
@@ -1507,18 +1572,6 @@ func (s *Service) fallbackDefaultNode() {
 }
 
 // ---------- 体检（选点前的快速健康检查）----------
-
-// currentNodeLink 从 config.json 反解出当前主实例正在用的节点链接（用于体检时填 metrics.name）。
-// 找不到（主实例没起来 / 配置文件异常）返回 ""。
-// 当前实现不依赖 name:probeCurrentNode 返回的 metrics 已经带 addr,前端可照常展示。
-// 函数保留以便后续反解 xray 配置 JSON 拿原始分享链接用。
-func (s *Service) currentNodeLink() string {
-	_, err := os.ReadFile(filepath.Join(s.cfgDir, "config.json"))
-	if err != nil {
-		return ""
-	}
-	return "" // 占位:见上方注释,目前 metrics 由 probeCurrentNode 提供
-}
 
 // probeAndDecide 体检当前节点并做三级判断:
 //

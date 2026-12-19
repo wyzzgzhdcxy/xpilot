@@ -62,12 +62,20 @@ section,.panel{padding:14px 16px;margin-bottom:1px}
 .card{padding:12px 14px}
 .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 .card-k{font-size:11.5px;font-weight:600;color:var(--muted);letter-spacing:.02em}
+.node-content{display:flex;align-items:flex-start;gap:14px}
+.node-info{flex:1;min-width:0}
+.node-qr{flex:0 0 132px;display:flex;flex-direction:column;align-items:center;gap:4px}
+.node-qr img{display:block;width:128px;height:128px;border:1px solid var(--border);border-radius:8px;background:#fff;padding:3px;image-rendering:pixelated}
+.qr-placeholder{width:128px;height:128px;display:flex;align-items:center;justify-content:center;border:1px dashed var(--border);border-radius:8px;color:var(--muted);font-size:11.5px;text-align:center}
+.qr-cap{font-size:11px;color:var(--muted);text-align:center}
 .pill{font-size:10.5px;font-weight:600;border-radius:999px;padding:1px 8px}
 .pill.live{color:var(--green);background:var(--green-soft)}
 .card .num{font-size:16px;font-weight:600;color:var(--text);word-break:break-all}
 .card .lbl{color:var(--muted);font-size:11.5px;margin-top:1px}
 .card .btns{margin-top:10px;display:flex;gap:5px;flex-wrap:wrap}
 .card .btns button{font-size:12px;padding:5px 10px;margin:0}
+.status-card .btns{flex-direction:column;align-items:stretch}
+.status-card .btns button{width:100%}
 .status-line{display:flex;align-items:center;gap:5px;font-size:16px;font-weight:600;color:var(--text);min-height:24px}
 .status-text.on{color:var(--accent)}
 .status-card .note{margin:2px 0 0;min-height:16px}
@@ -81,9 +89,11 @@ input[type=text],input[type=number],textarea{width:100%;border:1px solid var(--b
 textarea{height:56px;resize:vertical}
 input:focus,textarea:focus{outline:none;border-color:#93c5fd;box-shadow:0 0 0 2px rgba(37,99,235,.12)}
 input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px}
-#cfgForm{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}
+#cfgForm{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px 16px}
 .fld label,.fld .lb{display:block;font-size:11.5px;color:var(--text-2);margin-bottom:3px;font-weight:500}
 .fld input[type=text],.fld input[type=number],.fld textarea{width:100%}
+#cfgForm select{width:100%;border:1px solid var(--border);border-radius:7px;padding:5px 8px;font:12px/1.5 inherit;color:var(--text);background:#fff}
+#cfgForm select:focus{outline:none;border-color:#93c5fd;box-shadow:0 0 0 2px rgba(37,99,235,.12)}
 .fld.fw{grid-column:1/-1}
 .fld .def{color:var(--muted);font-size:11px;margin-top:2px}
 #cfgForm .save{grid-column:1/-1}
@@ -231,6 +241,7 @@ mark{background:#fde68a;color:#78350f;border-radius:3px;padding:0 1px}
 .report-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:1px;margin-bottom:12px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--border)}
 .report-stat{background:#fafbfc;padding:8px 10px}
 .report-stat b{display:block;font-size:14px;color:var(--text)}
+.report-stat b.bad{color:var(--red)}
 .report-stat span{font-size:11px;color:var(--muted)}
 .report-title{font-size:12.5px;font-weight:600;margin:14px 0 6px;color:var(--text)}
 .report-chart .row{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:11.5px}
@@ -241,6 +252,8 @@ mark{background:#fde68a;color:#78350f;border-radius:3px;padding:0 1px}
 .report-table td.name{max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .report-table td.addr{color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
 .report-table tr.winner{background:var(--green-soft)}
+.report-table tr.reason-row td{border-bottom:1px solid var(--border-soft);padding-top:0;background:#fff9f9}
+.report-table td.reason-cell{color:#b91c1c;font-size:11.5px;white-space:normal;word-break:break-all;line-height:1.55}
 .mini-bar{height:4px;border-radius:999px;background:#eef2f7;overflow:hidden;margin-top:3px;min-width:40px}
 .mini-bar i{display:block;height:100%;border-radius:999px}
 
@@ -257,11 +270,14 @@ mark{background:#fde68a;color:#78350f;border-radius:3px;padding:0 1px}
   .menu{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:1px;scrollbar-width:thin}
   .tabbtn{width:auto;white-space:nowrap;padding:6px 10px;font-size:12px;gap:5px}
   .nav-label{overflow:visible}
+  #cfgForm{grid-template-columns:1fr 1fr}
 }
 @media (max-width:640px){
   .cards{grid-template-columns:1fr}
   #cfgForm{grid-template-columns:1fr}
   .hist-row{grid-template-columns:92px minmax(0,1fr) 52px 44px 78px;gap:6px;padding:6px 8px;font-size:11.5px}
+  .node-content{flex-wrap:wrap}
+  .node-qr{flex-basis:100%;flex-direction:row;justify-content:flex-start}
 }
 
 /* ---------- 补充 ---------- */

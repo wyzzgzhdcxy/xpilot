@@ -54,6 +54,9 @@
 - [x] 6001 端口收窄为仅 `/pac`（`pacMux`），控制台/接口仅 Wails 桌面窗口可用；实时更新改为 Wails 原生事件（`app/events.go` + `@wailsio/runtime`）；移除「关闭代理」按钮与 `/api/shutdown`
 - [x] 选点报告改为 SQLite：新增 `app/report_store.go`（表 `reports`）、`/api/reports` 与 `/api/report`、Vue `ReportPage.vue` 侧边栏菜单；移除 `writeHTML`/`xpilot-report.html` 生成与 `/html/` 路由
 - [x] xray-core 升级：从 `v1.260327.0` 升级到上游最新发布 `v26.11.9`（提交 676eaf66，Go 模块伪版本 `v1.260327.1-0.20261109052709-676eaf66f8f0`）。上游 v26 标签的 go.mod 仍声明 `module github.com/xtls/xray-core`（不带 `/v26`），Go 模块系统不能直接按 v26 标签升级，因此用发布提交的伪版本锁定；`go test`/`go vet`/Wails 构建通过。
+- [x] 运行状态页增加当前节点二维码：`applyWinner` 把当前 vless:// 分享链接持久化到 `config/current-node.txt`（旧数据从 `config.json` 反解），`/api/config` 下发 `currentLink`，Vue 用 `qrcode` 生成二维码供手机 v2rayNG 扫码导入。
+- [x] 应用清单改为 `requireAdministrator`（与其它共用 WebView2 UDF 的 Wails v3 应用一致），重新生成 syso 后验证 exe 内已包含 `requireAdministrator`；参数页全部数字输入改为纯文本输入、表单改为三列。
+- [x] 新增「限定国家」配置（`country`: `all` / `us` / `jp`，默认 `all`）：订阅节点完成协议过滤后筛选目标国家再进入去重/TCP/xray 实测。判断顺序：节点名称（国旗/国家名/城市名，已明确标注其它国家时不再回退）→ 解析域名并查询本地 `geoip.dat`（GeoIPList 协议，us/jp 区间二分查询，DNS 结果缓存）→ 无法判断则移除。报告记录本次国家筛选条件。新增 `TestMatchCountry`、`TestCountryConfigValidation`、`TestCountryMatcherIPFallback`。
 
 ### 未解决项与下一步
 

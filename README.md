@@ -113,6 +113,8 @@ schtasks /create /tn xpilot /tr "E:\application\我的工具箱\xpilot.exe" /sc 
 - **托盘菜单**：显示控制台 / 打开数据目录 / 打开日志目录 / 退出 xpilot。
   从托盘「退出」会先清除系统 PAC、停掉内嵌 xray，再结束进程（控制台的关闭代理入口已移除）。
 - **单实例**：再次双击 exe 只会唤醒已有窗口，不会拉起第二套代理。
+- **管理员权限运行**：exe 清单声明 `requireAdministrator`，启动时由 Windows 弹出 UAC；
+  这与其它共用 `%APPDATA%\MySuiteSharedWebView` 的 Wails v3 应用保持相同完整性级别。
 - 控制台只在桌面窗口内提供（`frontend/dist` 内嵌进 exe）；`6001` 端口只返回 `/pac` 文件，
   不再提供控制台页面或 `/api` 接口。
 
@@ -586,7 +588,8 @@ Linux 上没有 GNOME 桌面时（服务器 / SSH / 容器），系统代理那�
 ├── reports.db                选点报告数据库（SQLite）
 ├── config\
 │   ├── xpilot.json          用户参数（订阅地址、阈值等），控制台可编辑
-│   └── config.json          当前节点的完整 xray 配置，每次落地时生成，供开机自愈使用
+│   ├── config.json          当前节点的完整 xray 配置，每次落地时生成，供开机自愈使用
+│   └── current-node.txt     当前节点的原始 vless:// 分享链接（状态页二维码用）
 ├── html\
 │   ├── manifest.webmanifest PWA 应用清单（每次启动由 exe 内嵌版本覆盖）
 │   ├── sw.js                Service Worker（每次启动由 exe 内嵌版本覆盖）
@@ -682,6 +685,7 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 | 键 | 含义 | 默认值 | 允许范围 | 说明 |
 |---|---|---|---|---|
 | `proto` | 协议过滤 | `"vless"` | 任意 scheme 名，空为不过滤 | 只保留该协议的节点链接 |
+| `country` | 限定国家 | `"all"` | `all` / `us` / `jp` | `all`=全部；`us`/`jp` 在获取订阅节点后过滤：优先按节点名称中的国旗、国家名、城市名判断；名称判断不出时解析服务器域名为 IP 并查询本地 `geoip.dat` 归属国家；名称已明确标注其它国家的节点不会被 IP 误判。其余在 TCP 与 xray 实测前移除 |
 | `subscribeURLs` | 订阅地址 | `[]` | — | 每行一个，支持多订阅 |
 | `defaultNodeLink` | 默认节点链接 | `""` | — | 所有节点失败时的兜底节点 |
 | `top` | 下载实测候选数 | `5` | 1 ~ 50 | 延迟排名前 N 个进入下载测速 |
@@ -747,7 +751,7 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 |---|---|---|
 | GET | `/` | Vue 控制台入口页（内嵌在 exe 的 `frontend/dist/index.html`）。无扩展名的路径回落入口页 |
 | GET | `/assets/*` | Vite 构建产物（带内容哈希的 JS/CSS），长缓存 `immutable`；缺失时 404 |
-| GET | `/api/config` | 参数与状态快照：`cfg` / `defaults` / `running` / `stage` / `lastRun` / `history` / `pacURL` / `nextRun` / `currentAddr` |
+| GET | `/api/config` | 参数与状态快照：`cfg` / `defaults` / `running` / `stage` / `lastRun` / `history` / `pacURL` / `nextRun` / `currentAddr` / `currentLink` |
 | POST | `/api/config` | 保存参数。请求体是应用了部分更新的配置对象，保存前过 `validateConfig` |
 | POST | `/api/run` | 立即选点。已在运行中返回 `{"ok":false,"error":"选点正在进行中"}` |
 | POST | `/api/default-node` | 直接应用 `defaultNodeLink`，跳过选点（手动应急用） |
@@ -863,7 +867,7 @@ http://127.0.0.1:6001/pac?eaf86e4dc923
 
 | 标签页 | 内容 |
 |---|---|
-| **运行状态** | 当前节点卡片（节点名/地址 + 延迟 + 下载速度 + 延迟趋势迷你图）、选点状态与阶段、**选点历史列表**（首行固定为待执行时间，其下倒序，**最多 30 条**）、「立即选点」「应用默认节点」按钮 |
+| **运行状态** | 当前节点卡片（节点名/地址 + 延迟 + 下载速度 + 延迟趋势迷你图 + **当前节点二维码**，手机 v2rayNG 直接扫码导入当前节点）、选点状态与阶段、**选点历史列表**（首行固定为待执行时间，其下倒序，**最多 30 条**）、「立即选点」「应用默认节点」按钮 |
 | **选点报告** | 从 SQLite 读取的历次选点报告：可下拉切换历史记录，展示最终节点、统计卡片、订阅源、延迟 / 下载速度对比和节点明细 |
 | **参数设置** | 全部配置项的表单，灰字显示默认值与允许范围，保存后下一次选点生效 |
 | **路由规则** | 两级分流概览（PAC 与 xray 规则，详细说明折叠显示） |

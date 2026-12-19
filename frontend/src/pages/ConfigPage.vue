@@ -9,14 +9,10 @@
         <label>{{ fd.l }}</label>
         <textarea v-if="fd.t === 'textarea'" v-model="form[fd.k]" rows="3"></textarea>
         <input v-else-if="fd.t === 'checkbox'" v-model="form[fd.k]" type="checkbox" />
-        <input
-          v-else
-          v-model="form[fd.k]"
-          :type="fd.n || fd.f ? 'number' : 'text'"
-          :min="fd.min"
-          :max="fd.max"
-          :step="fd.step || (fd.n ? 1 : undefined)"
-        />
+        <select v-else-if="fd.t === 'select'" v-model="form[fd.k]">
+          <option v-for="opt in fd.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+        </select>
+        <input v-else v-model="form[fd.k]" type="text" />
         <div class="def">默认：{{ defaultFor(fd) }}{{ rangeText(fd) }}</div>
       </div>
       <div class="fld fw">
@@ -34,6 +30,16 @@ import { defaultText } from '../format'
 
 const FIELDS = [
   { k: 'proto', l: '协议过滤' },
+  {
+    k: 'country',
+    l: '限定国家',
+    t: 'select',
+    options: [
+      { value: 'all', label: '全部' },
+      { value: 'us', label: '美国' },
+      { value: 'jp', label: '日本' },
+    ],
+  },
   { k: 'top', l: '下载实测候选数', n: 1, min: 1, max: 50 },
   { k: 'downloadSizeMB', l: '单节点下载上限 (MB)', n: 1, min: 1, max: 1024 },
   { k: 'downloadTimeoutSec', l: '单节点下载超时（秒）', n: 1, min: 5, max: 1800 },
@@ -62,6 +68,11 @@ const saving = ref(false)
 const dirty = ref(false)
 
 function defaultFor(fd) {
+  if (fd.k === 'country') {
+    const v = state.defaults.country || 'all'
+    const opt = (fd.options || []).find(o => o.value === v)
+    return opt ? opt.label : v
+  }
   if (fd.k === 'probeMinSpeedMbps') {
     return defaultText((state.defaults.probeMinSpeedBps || 0) / (1024 * 1024))
   }
@@ -78,6 +89,7 @@ function fill() {
   const cfg = state.cfg || {}
   for (const fd of FIELDS) {
     let v = cfg[fd.k]
+    if (fd.k === 'country' && !v) v = 'all'
     if (fd.k === 'probeMinSpeedMbps') v = (cfg.probeMinSpeedBps || 0) / (1024 * 1024)
     if (fd.t === 'checkbox') form[fd.k] = !!v
     else if (Array.isArray(v)) form[fd.k] = v.join('\n')

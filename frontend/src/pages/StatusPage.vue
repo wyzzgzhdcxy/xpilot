@@ -6,19 +6,31 @@
           <span class="card-k">当前节点</span>
           <span v-if="state.current" class="pill live">运行中</span>
         </div>
-        <template v-if="state.current">
-          <div class="num">{{ state.current.name || state.currentAddr || '-' }}</div>
-          <div class="lbl">{{ state.current.addr || state.currentAddr || '' }}</div>
-          <div class="nmetrics">
-            <div class="mi lat"><span class="lb">延迟</span><span class="vl">{{ latText(state.current) }}</span></div>
-            <div class="mi spd"><span class="lb">下载速度</span><span class="vl">{{ speedText(state.current) }}</span></div>
+        <div class="node-content">
+          <div class="node-info">
+            <template v-if="state.current">
+              <div class="num">{{ state.current.name || state.currentAddr || '-' }}</div>
+              <div class="lbl">{{ state.current.addr || state.currentAddr || '' }}</div>
+              <div class="nmetrics">
+                <div class="mi lat"><span class="lb">延迟</span><span class="vl">{{ latText(state.current) }}</span></div>
+                <div class="mi spd"><span class="lb">下载速度</span><span class="vl">{{ speedText(state.current) }}</span></div>
+              </div>
+              <Sparkline :history="state.history" />
+            </template>
+            <template v-else>
+              <div class="num">{{ state.currentAddr || '未连接' }}</div>
+              <div class="lbl">等待选点</div>
+            </template>
           </div>
-          <Sparkline :history="state.history" />
-        </template>
-        <template v-else>
-          <div class="num">{{ state.currentAddr || '未连接' }}</div>
-          <div class="lbl">等待选点</div>
-        </template>
+          <div v-if="state.currentLink" class="node-qr">
+            <img v-if="qrDataURL" :src="qrDataURL" alt="当前节点二维码" />
+            <div v-else class="qr-placeholder">生成中…</div>
+            <div class="qr-cap">v2rayNG 扫码导入</div>
+          </div>
+          <div v-else class="node-qr">
+            <div class="qr-placeholder">暂无节点</div>
+          </div>
+        </div>
       </div>
 
       <div class="card status-card">
@@ -66,7 +78,8 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import QRCode from 'qrcode'
 import { state, act } from '../store'
 import { fmtTime, fmtSpeed, fmtLoss, DCLabel } from '../format'
 import ProbeFlow from '../components/ProbeFlow.vue'
@@ -78,6 +91,29 @@ function latText(m) {
 function speedText(m) {
   return (m && (m.speedText || fmtSpeed(m.speedBps))) || '—'
 }
+
+// 当前运行节点的 vless:// 分享链接生成二维码，手机 v2rayNG 直接扫码导入。
+const qrDataURL = ref('')
+let qrSeq = 0
+async function renderQR(link) {
+  const seq = ++qrSeq
+  if (!link) {
+    qrDataURL.value = ''
+    return
+  }
+  try {
+    const url = await QRCode.toDataURL(link, {
+      errorCorrectionLevel: 'M',
+      margin: 2,
+      width: 256,
+      color: { dark: '#111827', light: '#ffffff' },
+    })
+    if (seq === qrSeq) qrDataURL.value = url
+  } catch (e) {
+    if (seq === qrSeq) qrDataURL.value = ''
+  }
+}
+watch(() => state.currentLink, renderQR, { immediate: true })
 
 const interval = computed(() => state.cfg.selectIntervalMin || 10)
 

@@ -24,6 +24,7 @@ type reportNode struct {
 	addr       string
 	tcpOK      bool
 	tcpText    string
+	tcpErr     string
 	xrayTested bool
 	latencyMs  float64 // xrayTested 且验证失败时为 +Inf
 	packetLoss float64 // 探测丢包率 0~1
@@ -35,19 +36,22 @@ type reportNode struct {
 }
 
 type reportData struct {
-	Started     time.Time
-	proto       string
-	subs        []reportSub
-	fetchFailed int
-	totalRaw    int
-	deduped     int
-	unparsed    int
-	tcpPassed   int
-	nodes       []*reportNode
-	winner      string
-	finished    time.Time
-	ok          bool
-	errText     string
+	Started      time.Time
+	proto        string
+	subs         []reportSub
+	fetchFailed  int
+	totalRaw     int
+	deduped      int
+	unparsed     int
+	tcpPassed    int
+	nodes        []*reportNode
+	winner       string
+	finished     time.Time
+	ok           bool
+	errText      string
+	latencyURL   string
+	maxLatencyMs int
+	country      string
 }
 
 var RunReport reportData
@@ -76,6 +80,9 @@ func (r *reportData) setNodes(links []string, stats []tcpStat) {
 				n.tcpText = fmt.Sprintf("%.0fms", s.cost.Seconds()*1000)
 			} else {
 				n.tcpText = "失败"
+				if s.err != nil {
+					n.tcpErr = s.err.Error()
+				}
 			}
 		}
 		r.nodes = append(r.nodes, n)
@@ -109,6 +116,16 @@ func (r *reportData) setXray(rows []nodeResult) {
 	}
 }
 
+// setNodeError 记录某个节点在进入 xray 实测前就失败的原始原因（例如测试实例创建失败）。
+func (r *reportData) setNodeError(link, msg string) {
+	for _, n := range r.nodes {
+		if n.link == link {
+			n.errText = msg
+			return
+		}
+	}
+}
+
 func (r *reportData) setWinner(link string) {
 	r.winner = link
 	for _, n := range r.nodes {
@@ -130,6 +147,7 @@ type reportNodeView struct {
 	Addr       string  `json:"addr"`
 	TCPOK      bool    `json:"tcpOk"`
 	TCPText    string  `json:"tcpText"`
+	TCPErr     string  `json:"tcpErr"`
 	XrayTested bool    `json:"xrayTested"`
 	LatencyOK  bool    `json:"latencyOk"`
 	LatencyMs  float64 `json:"latencyMs"` // LatencyOK 为 true 时有效，否则为 0
@@ -142,24 +160,27 @@ type reportNodeView struct {
 }
 
 type reportView struct {
-	ID          int64            `json:"id"`
-	Started     time.Time        `json:"started"`
-	Finished    time.Time        `json:"finished"`
-	DurationSec float64          `json:"durationSec"`
-	Proto       string           `json:"proto"`
-	OK          bool             `json:"ok"`
-	Error       string           `json:"error"`
-	Winner      string           `json:"winner"`
-	SubsOK      int              `json:"subsOk"`
-	SubsTotal   int              `json:"subsTotal"`
-	FetchFailed int              `json:"fetchFailed"`
-	TotalRaw    int              `json:"totalRaw"`
-	Deduped     int              `json:"deduped"`
-	Unparsed    int              `json:"unparsed"`
-	TCPPassed   int              `json:"tcpPassed"`
-	Verified    int              `json:"verified"`
-	Subs        []reportSubView  `json:"subs"`
-	Nodes       []reportNodeView `json:"nodes"`
+	ID           int64            `json:"id"`
+	Started      time.Time        `json:"started"`
+	Finished     time.Time        `json:"finished"`
+	DurationSec  float64          `json:"durationSec"`
+	Proto        string           `json:"proto"`
+	OK           bool             `json:"ok"`
+	Error        string           `json:"error"`
+	Winner       string           `json:"winner"`
+	SubsOK       int              `json:"subsOk"`
+	SubsTotal    int              `json:"subsTotal"`
+	FetchFailed  int              `json:"fetchFailed"`
+	TotalRaw     int              `json:"totalRaw"`
+	Deduped      int              `json:"deduped"`
+	Unparsed     int              `json:"unparsed"`
+	TCPPassed    int              `json:"tcpPassed"`
+	Verified     int              `json:"verified"`
+	LatencyURL   string           `json:"latencyURL"`
+	MaxLatencyMs int              `json:"maxLatencyMs"`
+	Country      string           `json:"country"`
+	Subs         []reportSubView  `json:"subs"`
+	Nodes        []reportNodeView `json:"nodes"`
 }
 
 // view 把内部报告数据转换为可 JSON 序列化的结构，供 SQLite 与前端使用。
@@ -176,19 +197,22 @@ func (r *reportData) view() reportView {
 		}
 	}
 	v := reportView{
-		Started:     r.Started,
-		Finished:    fin,
-		DurationSec: dur,
-		Proto:       r.proto,
-		OK:          r.ok,
-		Error:       r.errText,
-		FetchFailed: r.fetchFailed,
-		TotalRaw:    r.totalRaw,
-		Deduped:     r.deduped,
-		Unparsed:    r.unparsed,
-		TCPPassed:   r.tcpPassed,
-		Subs:        make([]reportSubView, 0, len(r.subs)),
-		Nodes:       make([]reportNodeView, 0, len(r.nodes)),
+		Started:      r.Started,
+		Finished:     fin,
+		DurationSec:  dur,
+		Proto:        r.proto,
+		OK:           r.ok,
+		Error:        r.errText,
+		FetchFailed:  r.fetchFailed,
+		TotalRaw:     r.totalRaw,
+		Deduped:      r.deduped,
+		Unparsed:     r.unparsed,
+		TCPPassed:    r.tcpPassed,
+		LatencyURL:   r.latencyURL,
+		MaxLatencyMs: r.maxLatencyMs,
+		Country:      normalizeCountry(r.country),
+		Subs:         make([]reportSubView, 0, len(r.subs)),
+		Nodes:        make([]reportNodeView, 0, len(r.nodes)),
 	}
 	for _, s := range r.subs {
 		if s.ok {
@@ -207,6 +231,7 @@ func (r *reportData) view() reportView {
 			Addr:       n.addr,
 			TCPOK:      n.tcpOK,
 			TCPText:    n.tcpText,
+			TCPErr:     n.tcpErr,
 			XrayTested: n.xrayTested,
 			LatencyOK:  latOK,
 			PacketLoss: n.packetLoss,

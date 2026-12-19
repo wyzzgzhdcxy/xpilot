@@ -513,15 +513,16 @@ func probeCurrentNodeSpeed(port int, opt xrayTestOpts) (r nodeResult, err error)
 }
 
 type xrayTestOpts struct {
-	onStage      func(string)
-	serverURL    string
-	latencyURL   string // 延迟探测地址（决定按哪条线路排名）
-	currentAddr  string // 当前正在使用的节点 服务器:端口（保底进入决赛候选）
-	maxLatency   time.Duration
-	dlTimeout    time.Duration
-	overall      time.Duration
-	downloadSize int
-	top          int
+	onStage          func(string)
+	onNodeStartError func(link string, err error)
+	serverURL        string
+	latencyURL       string // 延迟探测地址（决定按哪条线路排名）
+	currentAddr      string // 当前正在使用的节点 服务器:端口（保底进入决赛候选）
+	maxLatency       time.Duration
+	dlTimeout        time.Duration
+	overall          time.Duration
+	downloadSize     int
+	top              int
 }
 
 type nodeResult struct {
@@ -563,6 +564,9 @@ func xrayTestAll(links []string, opt xrayTestOpts) ([]nodeResult, error) {
 		n, err := startTestNode(link)
 		if err != nil {
 			fmt.Printf("  [失败] %-42s %v\n", nodeName(link), err)
+			if opt.onNodeStartError != nil {
+				opt.onNodeStartError(link, err)
+			}
 			continue
 		}
 		nodes = append(nodes, n)
@@ -593,7 +597,11 @@ func xrayTestAll(links []string, opt xrayTestOpts) ([]nodeResult, error) {
 				}
 			}
 			if len(ds) < 2 {
-				lerr[i] = fmt.Errorf("3 次验证仅通过 %d 次：%v", len(ds), strings.TrimSpace(lastErr.Error()))
+				msg := "未知错误"
+				if lastErr != nil {
+					msg = strings.TrimSpace(lastErr.Error())
+				}
+				lerr[i] = fmt.Errorf("3 次验证仅通过 %d 次：%s", len(ds), msg)
 			} else {
 				sort.Slice(ds, func(a, b int) bool { return ds[a] < ds[b] })
 				lat[i] = ds[len(ds)/2]
@@ -703,7 +711,11 @@ func testSingleNode(link string, opt xrayTestOpts) (r nodeResult, err error) {
 	if len(ds) < 2 {
 		r.latencyMs = math.Inf(1)
 		r.packetLoss = 1.0
-		r.errText = fmt.Sprintf("3 次验证仅通过 %d 次：%s", len(ds), strings.TrimSpace(lastErr.Error()))
+		msg := "未知错误"
+		if lastErr != nil {
+			msg = strings.TrimSpace(lastErr.Error())
+		}
+		r.errText = fmt.Sprintf("3 次验证仅通过 %d 次：%s", len(ds), msg)
 		return r, fmt.Errorf("%s", r.errText)
 	}
 	sort.Slice(ds, func(a, b int) bool { return ds[a] < ds[b] })
