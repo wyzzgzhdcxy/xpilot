@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
     本地打包本项目 Go 命令行工具，输出到 build/bin/，并部署到 D:\app_mgr\my
@@ -141,28 +141,81 @@ Write-Host "输出目录: $binDir"
 # --- build -------------------------------------------------------------------
 $out = Join-Path $binDir $exeName
 $ldflags = "-s -w -H windowsgui"
+$wails3Cmd = Get-Command wails3 -ErrorAction SilentlyContinue
+$useWails = $wails3Cmd -and (Test-Path -LiteralPath (Join-Path $root 'Taskfile.yml'))
+$buildTime = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss'
 
-Write-Step "go build -> $exeName"
-Push-Location $root
-try {
-    # 使用脚本专属临时 GOCACHE，绕开宿主机 GOCACHE 残留版本不匹配
-    if (-not $DryRun) {
-        $scriptCache = Join-Path $env:TEMP "go-build-xpilot"
-        if (Test-Path -LiteralPath $scriptCache) {
-            Remove-Item -LiteralPath $scriptCache -Recurse -Force -ErrorAction SilentlyContinue
+if ($useWails) {
+    # 优先走 Wails v3 构建链：生成 icon/manifest 的 .syso，再 go build -tags production。
+    Write-Step "wails3 task windows:build（Wails v3 桌面版）"
+    Push-Location $root
+    try {
+        if ($DryRun) {
+            Write-Host "  (DRYRUN) 在 $root 执行: wails3 task windows:build BUILD_TIME=$buildTime"
+        } else {
+            & wails3 task windows:build "BUILD_TIME=$buildTime"
+            if ($LASTEXITCODE -ne 0) { throw "wails3 task windows:build 失败 (exit=$LASTEXITCODE)" }
         }
-        New-Item -ItemType Directory -Path $scriptCache -Force | Out-Null
-        $env:GOCACHE = $scriptCache
-        Write-Host "  临时 GOCACHE: $scriptCache"
+    } finally {
+        Pop-Location
     }
+
+    $wailsOut = Join-Path $root "build\bin\$exeName"
     if ($DryRun) {
-        Write-Host "  (DRYRUN) 在 $root 执行: go build -trimpath -ldflags '$ldflags' -o '$out' ."
+        Write-Host "  (DRYRUN) Copy-Item $wailsOut -> $out"
     } else {
-        & go build -trimpath -ldflags $ldflags -o $out .
-        if ($LASTEXITCODE -ne 0) { throw "go build 失败 (exit=$LASTEXITCODE)" }
+        if (-not (Test-Path -LiteralPath $wailsOut)) { throw "未找到 Wails 构建产物: $wailsOut" }
+        if ($wailsOut -ne $out) {
+            New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+            Copy-Item -LiteralPath $wailsOut -Destination $out -Force
+        }
     }
-} finally {
-    Pop-Location
+} else {
+    # 兜底：没有安装 wails3 时仍可纯 go build（无 icon/manifest 资源，功能不受影响）。
+    Write-Step "go build -> $exeName（未找到 wails3，改用纯 go build）"
+    # 纯 go build 也必须先有 frontend/dist：main.go 用 //go:embed all:frontend/dist 内嵌控制台。
+    $feDir = Join-Path $root 'frontend'
+    $feIndex = Join-Path $feDir 'dist\index.html'
+    $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+    if ($npmCmd -and (Test-Path -LiteralPath (Join-Path $feDir 'package.json'))) {
+        Write-Step "构建 Vue 前端（frontend/dist）"
+        if ($DryRun) {
+            Write-Host "  (DRYRUN) 在 $feDir 执行: npm install --no-audit --no-fund; npm run build"
+        } else {
+            Push-Location $feDir
+            try {
+                & npm install --no-audit --no-fund
+                if ($LASTEXITCODE -ne 0) { throw "npm install 失败 (exit=$LASTEXITCODE)" }
+                & npm run build
+                if ($LASTEXITCODE -ne 0) { throw "npm run build 失败 (exit=$LASTEXITCODE)" }
+            } finally {
+                Pop-Location
+            }
+        }
+    } elseif (-not $DryRun -and -not (Test-Path -LiteralPath $feIndex)) {
+        throw "未找到 npm，且 frontend/dist/index.html 不存在；请先安装 Node.js 并执行 cd frontend; npm install; npm run build"
+    }
+    Push-Location $root
+    try {
+        # 使用脚本专属临时 GOCACHE，绕开宿主机 GOCACHE 残留版本不匹配
+        if (-not $DryRun) {
+            $scriptCache = Join-Path $env:TEMP "go-build-xpilot"
+            if (Test-Path -LiteralPath $scriptCache) {
+                Remove-Item -LiteralPath $scriptCache -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            New-Item -ItemType Directory -Path $scriptCache -Force | Out-Null
+            $env:GOCACHE = $scriptCache
+            Write-Host "  临时 GOCACHE: $scriptCache"
+        }
+        if ($DryRun) {
+            Write-Host "  (DRYRUN) 在 $root 执行: go build -tags production -trimpath -ldflags '$ldflags' -o '$out' ."
+        } else {
+            & go build -tags production -trimpath -ldflags $ldflags -o $out .
+            if ($LASTEXITCODE -ne 0) { throw "go build 失败 (exit=$LASTEXITCODE)" }
+        }
+    } finally {
+        Pop-Location
+    }
 }
 
 if (-not $DryRun -and -not (Test-Path -LiteralPath $out)) {

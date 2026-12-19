@@ -1,0 +1,43 @@
+# Wails v3 项目配置（信息用于生成 Windows 图标/清单/安装包等构建资产）。
+# 修改 info 后执行：wails3 task common:update:build-assets
+version: '3'
+
+info:
+  companyName: "xpilot"
+  productName: "xpilot 代理管家"
+  productIdentifier: "com.wcj.xpilot"
+  description: "常驻代理管家：xray 节点选点、系统 PAC 与 Web 控制台"
+  copyright: "(c) 2026, xpilot"
+  comments: "xpilot"
+  version: "1.0.0"
+
+# 开发模式：改 Go / Vue 前端 / PWA 资源后自动重新构建并重启窗口。
+# 控制台页面由 frontend/ 经 Vite 构建为 frontend/dist 后内嵌进 exe；
+# windows:build 的 deps 会先执行 common:build:frontend（npm install + npm run build）。
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 800
+  ignore:
+    dir:
+      - .git
+      - node_modules
+      - bin
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+      - "*_test.go"
+    watched_extension:
+      - "*.go"
+      - "*.html"
+      - "*.js"
+      - "*.css"
+      - "*.vue"
+    git_ignore: true
+  executes:
+    - cmd: wails3 task windows:build DEV=true
+      type: blocking
+    - cmd: wails3 task windows:run
+      type: primary
+      exit_policy: shutdown

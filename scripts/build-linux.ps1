@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 <#
 .SYNOPSIS
     交叉编译打包 xpilot 的 Linux 版本，输出可执行文件与发行压缩包。
@@ -38,6 +38,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# 2026-12-19：用户要求去掉 server 入口，xpilot 现在只保留 Wails v3 桌面版；
+# 本脚本（Linux 无 GUI 构建）已停用，保留文件仅为历史参考。
+throw "server 版已移除：请使用 scripts/build-local.ps1 构建 Windows 桌面版。"
 
 $root = Split-Path $PSScriptRoot -Parent
 
@@ -151,11 +155,14 @@ foreach ($a in $archs) {
     Write-Step "交叉编译 linux/$a"
     $binName = "xpilot-linux-$a"
     $binPath = Join-Path $outDir $binName
-    # 注意：不能加 -H=windowsgui，那是 PE 的 GUI 子系统标记，对 ELF 无意义
+# 注意：
+    #   - 不能加 -H=windowsgui，那是 PE 的 GUI 子系统标记，对 ELF 无意义；
+    #   - 必须加 -tags server：排除 Wails v3 桌面运行时（WebView2/GTK），
+    #     服务器与容器里没有 GUI 依赖也能跑。
     $ldflags = "-s -w"
 
     if ($DryRun) {
-        Write-Host "  (DRYRUN) GOOS=linux GOARCH=$a CGO_ENABLED=0 go build -trimpath -ldflags '$ldflags' -o '$binPath' ."
+        Write-Host "  (DRYRUN) GOOS=linux GOARCH=$a CGO_ENABLED=0 go build -tags server -trimpath -ldflags '$ldflags' -o '$binPath' ."
         continue
     }
 
@@ -164,7 +171,7 @@ foreach ($a in $archs) {
     $env:CGO_ENABLED = '0'
     Push-Location $root
     try {
-        & go build -trimpath -ldflags $ldflags -o $binPath .
+        & go build -tags server -trimpath -ldflags $ldflags -o $binPath .
         if ($LASTEXITCODE -ne 0) { throw "go build (linux/$a) 失败 (exit=$LASTEXITCODE)" }
     } finally {
         Pop-Location

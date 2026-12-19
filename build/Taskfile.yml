@@ -1,0 +1,29 @@
+version: '3'
+
+# 跨平台通用的构建任务（被根 Taskfile.yml 引入）。
+# 桌面版构建见 build/windows/Taskfile.yml；本文件只保留测试与静态检查。
+
+vars:
+  APP_NAME: xpilot
+  BIN_DIR: build/bin
+
+tasks:
+  build:frontend:
+    summary: 构建 Vue 前端（frontend/dist）
+    dir: frontend
+    preconditions:
+      - sh: npm --version
+        msg: "未找到 npm，请安装 Node.js（https://nodejs.org）"
+    cmds:
+      - npm install --no-audit --no-fund
+      - npm run build
+
+  test:
+    summary: 运行全部单元测试
+    cmds:
+      - go test ./...
+
+  vet:
+    summary: 运行 go vet
+    cmds:
+      - go vet ./...

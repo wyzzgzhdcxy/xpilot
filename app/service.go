@@ -1,19 +1,23 @@
 package app
 
-// 常驻服务：Web 控制台 + PAC HTTP 服务 + 定时选点 + 自愈，全部在一个进程里。
+// 常驻服务：桌面控制台 + PAC HTTP 服务 + 定时选点 + 自愈，全部在一个进程里。
 // 内嵌 xray-core 库（不再依赖 xray.exe），exe 是单文件；参数持久化在用户数据目录的
-// config/xpilot.json，网页上可查看与修改；报告输出到用户数据目录的 html/ 下，
-// 由本服务的 /html/ 路径直接访问。
+// config/xpilot.json，网页上可查看与修改；选点报告写入用户数据目录的 SQLite 数据库，
+// 由桌面控制台的「选点报告」页面展示。
 
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"math"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,16 +41,20 @@ type appConfig struct {
 	//   快检（fast）：延迟<ProbeLatencyFastMs 且 丢包率<ProbeLossFast → 直接跳过（不测速）
 	//   全检（full）：延迟<ProbeLatencyFullMs 且 丢包率≤ProbeLossFull → 测速，≥ProbeMinSpeedBps 跳过
 	//   任一不达标：走完整选点
-	ProbeLatencyFastMs  int     `json:"probeLatencyFastMs"`   // 快检延迟阈值，默认 200
-	ProbeLossFast       float64 `json:"probeLossFast"`        // 快检丢包阈值 0~1，默认 0.01
-	ProbeLatencyFullMs  int     `json:"probeLatencyFullMs"`   // 全检延迟阈值，默认 400
-	ProbeLossFull       float64 `json:"probeLossFull"`        // 全检丢包阈值 0~1，默认 0.05
-	ProbeMinSpeedBps    float64 `json:"probeMinSpeedBps"`     // 全检最低下载速度（B/s），默认 5*1024*1024
+	ProbeLatencyFastMs int     `json:"probeLatencyFastMs"` // 快检延迟阈值，默认 200
+	ProbeLossFast      float64 `json:"probeLossFast"`      // 快检丢包阈值 0~1，默认 0.01
+	ProbeLatencyFullMs int     `json:"probeLatencyFullMs"` // 全检延迟阈值，默认 400
+	ProbeLossFull      float64 `json:"probeLossFull"`      // 全检丢包阈值 0~1，默认 0.05
+	ProbeMinSpeedBps   float64 `json:"probeMinSpeedBps"`   // 全检最低下载速度（B/s），默认 5*1024*1024
 	// WebListen 是 Web 控制台的监听地址：
 	//   127.0.0.1（默认）只允许本机访问；0.0.0.0 表示允许外网访问。
 	//   改成对外监听后必须有 WebToken，否则控制台上的接口全是裸奔的。
 	//   也可以用环境变量 XPILOT_WEB_LISTEN 覆盖（优先级更高）。
 	WebListen string `json:"webListen"`
+	// LanPAC 开启后，6001 端口的 /pac 对局域网开放（手机/平板取 PAC 用），
+	// 控制台本身仍只有本机能访问；PAC 里的代理地址会按请求所用的主机名自动
+	// 改写成局域网 IP:10808。改后需重启程序生效。
+	LanPAC bool `json:"lanPac"`
 	// WebToken 是控制台的访问令牌。非空时所有请求都要带令牌，
 	// 也可以用环境变量 XPILOT_WEB_TOKEN 覆盖（优先级更高）。
 	WebToken string `json:"webToken"`
@@ -60,30 +68,31 @@ const (
 
 func defaultConfig() appConfig {
 	return appConfig{
-		Proto:               "vless",
-		SubscribeURLs:       []string{},
-		DefaultNodeLink:     "",
-		Top:                 5,
-		DownloadSizeMB:      10,
-		DownloadTimeoutS:    60,
-		MaxLatencyMS:        1000,
-		SelectIntervalMin:   60,
-		ServerURL:           "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip",
-		LatencyURL:          "https://github.com/robots.txt",
-		Workers:             10,
-		TCPTest:             true,
-		ProbeLatencyFastMs:  200,
-		ProbeLossFast:       0.01,
-		ProbeLatencyFullMs:  400,
-		ProbeLossFull:       0.05,
-		ProbeMinSpeedBps:    5 * 1024 * 1024,
-		WebListen:           "127.0.0.1",
+		Proto:              "vless",
+		SubscribeURLs:      []string{},
+		DefaultNodeLink:    "",
+		Top:                5,
+		DownloadSizeMB:     10,
+		DownloadTimeoutS:   60,
+		MaxLatencyMS:       1000,
+		SelectIntervalMin:  60,
+		ServerURL:          "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip",
+		LatencyURL:         "https://github.com/robots.txt",
+		Workers:            10,
+		TCPTest:            true,
+		ProbeLatencyFastMs: 200,
+		ProbeLossFast:      0.01,
+		ProbeLatencyFullMs: 400,
+		ProbeLossFull:      0.05,
+		ProbeMinSpeedBps:   5 * 1024 * 1024,
+		WebListen:          "127.0.0.1",
+		LanPAC:             false,
 	}
 }
 
 // ---------- 配置存储（xpilot.json） ----------
 
-// 参数的合法范围（唯一权威来源）。前端 console.html 的 FIELDS 里有一份等价定义，
+// 参数的合法范围（唯一权威来源）。前端 frontend/src/pages/ConfigPage.vue 的 FIELDS 里有一份等价定义，
 // 两边改动时必须同步——前端负责即时提示，这里负责最终把关。
 const (
 	cfgTopMin, cfgTopMax                             = 1, 50
@@ -199,7 +208,7 @@ type Service struct {
 	lastRun runInfo
 	// history 是追加式选点历史，最新在后。
 	// 内存里只保留最近 HistoryLimit 条（界面展示用）；完整记录另存 logs/xpilot-select.log。
-	history []runInfo
+	history  []runInfo
 	stage    string // 当前选点阶段，控制台实时显示
 	mainInst *XrayInstance
 	hub      pushHub // 选点进度广播（SSE）
@@ -208,6 +217,84 @@ type Service struct {
 	LogDir   string
 	cfgDir   string
 	pacURL   string
+	webFS    fs.FS // Vite 构建产物 frontend/dist（main 包注入，内存提供，不落盘）
+	// reportStore 是选点报告的 SQLite 存储；初始化失败时为 nil（选点仍可正常进行，只是不落报告）。
+	reportStore *ReportStore
+
+	// shutdownOnce 保证「清 PAC + 停 xray」只执行一次：
+	// 桌面托盘退出、Wails OnShutdown 可能先后触发。
+	shutdownOnce sync.Once
+}
+
+// WebHandler 返回控制台同源处理器（页面 + /api + 运行报告），
+// 供 Wails v3 的 Assets.Handler 直接挂载。桌面窗口因此与浏览器访问 6001
+// 不再共用页面路由：6001 端口只提供 PAC 文件（见 pacMux/Listen）。
+//
+// 这里刻意不套 loopbackOnly / requireToken：Wails 资产服务只对进程内 WebView
+// 开放，不存在网络来源；对外暴露的控制台仍由 Listen 上的鉴权中间件把关。
+func (s *Service) WebHandler() http.Handler {
+	return s.newMux()
+}
+
+// SetWebAssets 注入前端构建产物（frontend/dist）。桌面窗口与 6001 控制台
+// 都从这份内存 FS 提供页面与静态资源，不再依赖用户数据目录里的旧 console.html。
+func (s *Service) SetWebAssets(fsys fs.FS) {
+	s.webFS = fsys
+}
+
+// serveWeb 提供 Vue 单页应用：静态资源按路径读取，未知的无扩展名路径回落到 index.html。
+func (s *Service) serveWeb(w http.ResponseWriter, r *http.Request) {
+	if s.webFS == nil {
+		http.Error(w, "前端资源未加载（请先构建 frontend）", http.StatusInternalServerError)
+		return
+	}
+	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if name == "" || name == "." || path.Ext(name) == "" {
+		name = "index.html"
+	}
+	data, err := fs.ReadFile(s.webFS, name)
+	if err != nil {
+		if name != "index.html" {
+			// 只对 SPA 路由回落；缺失的 .js/.css 等资源应直接 404。
+			if path.Ext(name) != "" {
+				http.NotFound(w, r)
+				return
+			}
+			data, err = fs.ReadFile(s.webFS, "index.html")
+			name = "index.html"
+		}
+		if err != nil {
+			http.Error(w, "缺少前端资源，请先构建 frontend", http.StatusNotFound)
+			return
+		}
+	}
+	ct := mime.TypeByExtension(path.Ext(name))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
+	if strings.HasPrefix(name, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	w.Write(data)
+}
+
+// Shutdown 清理系统 PAC 并关闭内嵌 xray，可重复调用（幂等）。
+// 不退出进程：调用方根据场景决定 os.Exit / app.Quit / 继续运行。
+func (s *Service) Shutdown() {
+	s.shutdownOnce.Do(func() {
+		clearRegistryPAC()
+		s.mu.Lock()
+		s.pacURL = ""
+		s.mu.Unlock()
+		s.stopMain()
+		if s.reportStore != nil {
+			_ = s.reportStore.Close()
+		}
+		fmt.Println("已关闭代理，xpilot 退出")
+	})
 }
 
 func NewService(baseDir string) *Service {
@@ -222,6 +309,11 @@ func NewService(baseDir string) *Service {
 	os.MkdirAll(s.cfgDir, 0o755)
 	s.pacURL = readPacURL()
 	s.cfg = loadConfig(s.cfgDir)
+	if store, err := OpenReportStore(filepath.Join(baseDir, "reports.db")); err == nil {
+		s.reportStore = store
+	} else {
+		fmt.Printf("初始化选点报告数据库失败: %v\n", err)
+	}
 	if err := os.MkdirAll(s.htmlDir, 0o755); err != nil {
 		fmt.Printf("创建 html 目录失败: %v\n", err)
 	}
@@ -324,9 +416,102 @@ func (s *Service) pacHandler(file string) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
+		data = rewritePACForRequest(data, r)
 		w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig")
 		w.Write(data)
 	}
+}
+
+// rewritePACForRequest 让同一份 html/pac 同时适配本机和局域网设备：
+//   - 本机通过 127.0.0.1 / localhost 访问时，原样返回（代理地址是 127.0.0.1:10808）；
+//   - 手机等设备通过电脑的局域网 IP（如 http://192.168.31.61:6001/pac）访问时，
+//     把 PAC 里的 127.0.0.1:10808 改写成“请求所用的主机名:10808”。
+//     手机上 127.0.0.1 指向手机自己，不改写必然连不上。
+//
+// 只有请求 Host 是合法主机名/IP 且不是回环地址时才改写；否则保持原样。
+func rewritePACForRequest(data []byte, r *http.Request) []byte {
+	host := pacRequestHost(r)
+	if host == "" {
+		return data
+	}
+	port := strconv.Itoa(FixedMainPort)
+	proxy := net.JoinHostPort(host, port)
+	out := string(data)
+	for _, loop := range []string{"127.0.0.1:" + port, "localhost:" + port, "[::1]:" + port} {
+		out = strings.ReplaceAll(out, loop, proxy)
+	}
+	return []byte(out)
+}
+
+// pacRequestHost 返回请求方用来访问本服务的主机名（去掉端口、剥掉 IPv6 方括号）；
+// 回环地址或不合法的 Host 返回空串，表示“按本机模式原样返回 PAC”。
+func pacRequestHost(r *http.Request) string {
+	host := strings.TrimSpace(r.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	// wails.localhost 是 Wails v3 桌面窗口加载控制台用的虚拟主机名，
+	// 页面里的 /pac 请求应当和本机浏览器一样原样返回（代理地址保持 127.0.0.1）。
+	if host == "" || strings.EqualFold(host, "localhost") || strings.EqualFold(host, "wails.localhost") {
+		return ""
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() {
+			return ""
+		}
+		return host
+	}
+	// 主机名只允许字母、数字、点和连字符，避免异常 Host 头被写进 PAC 响应。
+	for _, c := range host {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-') {
+			return ""
+		}
+	}
+	return host
+}
+
+// lanPacURLs 返回局域网内手机/平板可用的 PAC 地址列表；未开启局域网 PAC
+// 且控制台只监听回环时返回空。Token 非空时把令牌带在 URL 里（PAC 取脚本不带 Cookie）。
+func (s *Service) lanPacURLs() []string {
+	if isLoopbackHost(s.cfg.WebListen) && !s.cfg.LanPAC {
+		return nil
+	}
+	q := ""
+	if s.cfg.WebToken != "" {
+		q = "?token=" + url.QueryEscape(s.cfg.WebToken)
+	}
+	var urls []string
+	for _, ip := range localIPs() {
+		// 过滤 169.254.x.x 链路本地地址（虚拟网卡/未配置 DHCP 的适配器），手机用不上
+		if parsed := net.ParseIP(ip); parsed == nil || parsed.IsLinkLocalUnicast() {
+			continue
+		}
+		urls = append(urls, "http://"+net.JoinHostPort(ip, strconv.Itoa(DefaultWebPort))+"/pac"+q)
+	}
+	return urls
+}
+
+// lanPACOnly 在“只向局域网共享 PAC”模式下使用：来自回环的请求放行全部路由
+// （本机控制台照常使用），来自局域网其它设备的请求只放行 /pac，其余一律 403。
+// 这样手机能取 PAC，但订阅地址、节点链接、参数修改等控制台接口不会暴露到局域网。
+func lanPACOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isLoopbackRemote(r.RemoteAddr) || r.URL.Path == "/pac" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.Error(w, "forbidden", http.StatusForbidden)
+	})
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 // ---------- PWA 资源 ----------
@@ -409,44 +594,30 @@ func (s *Service) handleOpenRegedit(w http.ResponseWriter, r *http.Request) {
 // 而不用去占用 6001 端口、更不用真的跑起主实例。
 func (s *Service) newMux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		// 控制台页面放在 html/console.html，每次请求都从磁盘读取，改完刷新即生效
-		data, err := os.ReadFile(filepath.Join(s.htmlDir, "console.html"))
-		if err != nil {
-			http.Error(w, "缺少 html/console.html 控制台页面文件", http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		// 页面每次都从磁盘读，交给浏览器缓存反而会挡住"改完刷新即生效"。
-		w.Header().Set("Cache-Control", "no-cache")
-		w.Write(data)
-	})
+	mux.HandleFunc("/", s.serveWeb)
 	mux.HandleFunc("/pac", s.pacHandler("pac"))
 	// PWA：清单、Service Worker、图标。缺任何一个浏览器都会判定"不可安装"。
 	mux.HandleFunc("/manifest.webmanifest", s.manifestHandler)
 	mux.HandleFunc("/sw.js", s.swHandler)
 	mux.HandleFunc("/icons/", s.iconHandler)
 	mux.HandleFunc("/api/config", s.handleConfig) // GET=页面加载时的参数与状态快照，POST=保存参数
-	mux.HandleFunc("/api/events", s.handleEvents) // SSE：实时推送选点阶段与完成事件
 	mux.HandleFunc("/api/run", s.handleRun)
 	mux.HandleFunc("/api/select-with-check", s.handleSelectWithCheck)
 	mux.HandleFunc("/api/default-node", s.handleDefaultNode)
 	mux.HandleFunc("/api/pac-refresh", s.handlePacRefresh)
-	mux.HandleFunc("/api/shutdown", s.handleShutdown)
 	mux.HandleFunc("/api/open-regedit", s.handleOpenRegedit)
-	mux.HandleFunc("/api/access-log-stream", s.handleAccessLogStream) // SSE：实时推送 access 日志
+	mux.HandleFunc("/api/access-log", s.handleAccessLog) // 访问日志快照（前端短轮询）
+	mux.HandleFunc("/api/reports", s.handleReports)      // 选点报告列表（摘要）
+	mux.HandleFunc("/api/report", s.handleReport)        // 单份选点报告详情
 	mux.HandleFunc("/api/file", s.handleFileView)
-	// 运行报告每次选点都会被覆盖写，禁止浏览器缓存：否则点「运行报告」命中的是旧缓存，
-	// 看到的还是上一次（甚至几天前）的内容。
-	mux.HandleFunc("/html/xpilot-report.html", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
-		http.ServeFile(w, r, filepath.Join(s.htmlDir, "xpilot-report.html"))
-	})
-	mux.Handle("/html/", http.StripPrefix("/html/", http.FileServer(http.Dir(s.htmlDir))))
+	return mux
+}
+
+// pacMux 是 6001 端口唯一的 HTTP 路由：只提供 PAC 文件。
+// 6001 不再暴露控制台页面、PWA 资源或任何 /api 接口 —— 控制台只存在于桌面窗口内。
+func (s *Service) pacMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/pac", s.pacHandler("pac"))
 	return mux
 }
 
@@ -464,48 +635,72 @@ func loopbackOnly(next http.Handler) http.Handler {
 }
 
 func (s *Service) Listen() {
-	mux := s.newMux()
-	mux.HandleFunc("/login", s.handleLogin)
+	mux := s.pacMux()
 
 	listen := s.cfg.WebListen
-	addr := webListenAddr(listen)
+	// 局域网 PAC 共享模式：控制台仍只监听回环的语义，但 socket 必须绑 0.0.0.0，
+	// 否则手机连不上 6001；用 lanPACOnly 中间件保证只有 /pac 对局域网开放。
+	lanShare := s.cfg.LanPAC && isLoopbackHost(listen)
+	bindHost := listen
+	if lanShare {
+		bindHost = "0.0.0.0"
+	}
+	addr := webListenAddr(bindHost)
 
 	// 鉴权与来源限制是两层，按监听地址决定怎么搭：
 	//   - 只监听回环：外网根本连不上（TCP 层），再加一道来源校验兜底；
+	//   - 局域网 PAC 共享：只把 /pac 开放给局域网；
 	//   - 对外监听：来源必然不是回环，loopbackOnly 会把所有人挡在门外，
-	//     这时靠访问令牌把关 —— 控制台上的订阅地址、节点链接、开关必须有人看着。
+	//     这时靠访问令牌把关（PAC 地址本身会带 token 参数）。
 	var h http.Handler = mux
-	if isLoopbackHost(listen) {
+	if lanShare {
+		h = lanPACOnly(h)
+	} else if isLoopbackHost(listen) {
 		h = loopbackOnly(h)
 	}
 	if s.cfg.WebToken != "" {
 		h = requireToken(s.cfg.WebToken, h)
 	}
 
-	fmt.Printf("Web 控制台: http://%s/ ｜ PAC: %s\n", addr, DefaultPacMain)
+	localAddr := addr
+	if lanShare {
+		localAddr = webListenAddr("127.0.0.1")
+	}
+	fmt.Printf("PAC 服务: http://%s/pac ｜ 系统 PAC: %s\n", localAddr, DefaultPacMain)
 	if s.cfg.WebToken != "" {
 		fmt.Printf("访问令牌: %s\n", s.cfg.WebToken)
 	}
-	if !isLoopbackHost(listen) {
-		fmt.Printf("⚠ 控制台已对外开放（监听 %s）：任何拿到令牌的人都能查看订阅与节点、修改参数、关闭程序\n", addr)
-		fmt.Printf("  用法: 浏览器打开 http://<服务器IP>:%d/ 后输入上面的令牌登录\n", DefaultWebPort)
+	if lanShare {
+		fmt.Printf("局域网 PAC 已开启（6001 只对局域网开放 /pac）\n")
+		for _, u := range s.lanPacURLs() {
+			fmt.Printf("  手机/平板 PAC 地址: %s\n", u)
+		}
+		fmt.Printf("  手机设置路径：Wi-Fi → 配置代理 → 自动（PAC）→ 填上面地址；需放行防火墙 %d 端口\n", DefaultWebPort)
+	} else if !isLoopbackHost(listen) {
+		fmt.Printf("⚠ PAC 服务已对外开放（监听 %s）：任何拿到令牌的人都能读取 PAC 规则\n", addr)
+		fmt.Printf("  用法: PAC 地址填 http://<服务器IP>:%d/pac?token=<令牌>\n", DefaultWebPort)
 		for _, ip := range localIPs() {
-			fmt.Printf("  本机地址: http://%s:%d/\n", ip, DefaultWebPort)
+			fmt.Printf("  本机地址: http://%s:%d/pac\n", ip, DefaultWebPort)
+		}
+		if urls := s.lanPacURLs(); len(urls) > 0 {
+			for _, u := range urls {
+				fmt.Printf("  手机/平板 PAC 地址: %s\n", u)
+			}
 		}
 	} else {
-		// 服务器部署时最常见的困惑点就是"外网打不开控制台"。
-		// 日志里直接说清楚原因和改法，省得对着现象猜。
-		fmt.Printf("  ↑ 只监听本机回环，外网访问不到（不是故障，是默认的安全设置）\n")
-		fmt.Printf("  要从外网打开控制台，改成对外监听后重启进程即可：\n")
+		// 默认只监听本机回环，局域网设备访问不到 PAC。
+		fmt.Printf("  ↑ 只监听本机回环，局域网设备访问不到（不是故障，是默认的安全设置）\n")
+		fmt.Printf("  要让手机用 PAC，在控制台开启「允许局域网设备使用 PAC」后重启（或配置文件 lanPac 设为 true）\n")
+		fmt.Printf("  要让外网设备使用 PAC，改成对外监听后重启进程即可：\n")
 		fmt.Printf("    1) 环境变量（推荐，systemd 里写这两行就行）：\n")
 		fmt.Printf("         %s=0.0.0.0 %s=你的令牌\n", envWebListen, envWebToken)
 		fmt.Printf("    2) 或改配置文件 %s：webListen 改成 0.0.0.0、webToken 填个令牌\n", filepath.Join(s.cfgDir, "xpilot.json"))
-		fmt.Printf("  改完记得：① 云服务器安全组/防火墙放行 %d 端口  ② 重启进程\n", DefaultWebPort)
+		fmt.Printf("  改完记得：① 云服务器安全组/防火墙放行 %d 端口 ② 重启进程\n", DefaultWebPort)
 	}
 
 	if err := http.ListenAndServe(addr, h); err != nil {
 		// 端口被占用通常意味着 xpilot 已经在运行，第二个实例直接退出（兼做单实例锁）
-		fmt.Printf("HTTP 服务启动失败，进程退出: %v\n", err)
+		fmt.Printf("PAC 服务启动失败，进程退出: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -515,8 +710,8 @@ func writeJSON(w http.ResponseWriter, v interface{}) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// handleConfig：GET 返回页面加载用的参数与状态快照（不轮询，前端只在打开页面和
-// 收到完成事件时各取一次）；POST 保存网页提交的参数（只覆盖提交了的字段）。
+// handleConfig：GET 返回页面加载用的参数与状态快照（桌面窗口短轮询刷新）；
+// POST 保存网页提交的参数（只覆盖提交了的字段）。
 func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -541,6 +736,7 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 			"historyLimit": HistoryLimit,
 			"current":      currentMetrics(hist, last),
 			"pacURL":       pacURL,
+			"lanPacURLs":   s.lanPacURLs(),
 			"nextRun":      nextRun,
 			"currentAddr":  currentNodeAddr(s.cfgDir),
 		})
@@ -631,6 +827,8 @@ func (h *pushHub) publish(msg string) {
 func (s *Service) pushEvent(typ, text string) {
 	data, _ := json.Marshal(map[string]string{"type": typ, "text": text})
 	s.hub.publish(string(data))
+	// 桌面版：同时通过 Wails 原生事件推给前端（前端不再使用 SSE/轮询）。
+	emitEvent("xpilot:event", map[string]string{"type": typ, "text": text})
 }
 
 // handleEvents SSE 长连接：建立后先推一次当前阶段（接上正在进行中的选点），
@@ -680,6 +878,7 @@ func (s *Service) startSelection() {
 	s.running = true
 	s.stage = "准备中"
 	s.mu.Unlock()
+	s.pushEvent("stage", "准备中")
 	go s.runSelection()
 }
 
@@ -693,6 +892,7 @@ func (s *Service) startProbeAndMaybeSelect() {
 	s.running = true
 	s.stage = "体检当前节点"
 	s.mu.Unlock()
+	s.pushEvent("stage", "体检当前节点")
 	go s.runProbeAndMaybeSelect()
 }
 
@@ -801,33 +1001,87 @@ func (s *Service) handlePacRefresh(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]interface{}{"ok": true})
 }
 
-// handleShutdown 关闭代理：先清除系统 PAC 配置，再停掉内嵌 xray，最后退出本进程。
-// 响应先写回并 flush，前端才能在页面失联前收到"已关闭"；真正的清理放在响应之后执行。
-func (s *Service) handleShutdown(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]interface{}{"ok": true})
-	if fl, ok := w.(http.Flusher); ok {
-		fl.Flush()
-	}
-	go func() {
-		// 留一点时间让响应发出，再改注册表并退出
-		time.Sleep(300 * time.Millisecond)
-		clearRegistryPAC()
-		s.mu.Lock()
-		s.pacURL = ""
-		s.mu.Unlock()
-		s.stopMain()
-		fmt.Println("已关闭代理，xpilot 退出")
-		os.Exit(0)
-	}()
-}
-
 // ---------- 访问日志 SSE ----------
 
+// handleAccessLog 返回访问日志最近 logMaxLines 条的 JSON 快照（新纪录在前）。
+// 桌面窗口运行在 Wails 资产服务里，Windows 上响应会被整体缓冲到请求结束，
+// 无法接收 SSE 流；因此前端改用短轮询读取这份快照。
+func (s *Service) handleAccessLog(w http.ResponseWriter, r *http.Request) {
+	rows := dumpRecentAccessRows(filepath.Join(s.LogDir, "xpilot-access.log"), logMaxLines)
+	if rows == nil {
+		rows = [][]string{}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, rows)
+}
+
+// handleReports 返回选点报告摘要列表（新记录在前）。
+func (s *Service) handleReports(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	reports := []reportSummary{}
+	if s.reportStore != nil {
+		list, err := s.reportStore.List(100)
+		if err != nil {
+			writeJSON(w, map[string]interface{}{"ok": false, "error": "读取选点报告失败：" + err.Error()})
+			return
+		}
+		if list != nil {
+			reports = list
+		}
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "reports": reports})
+}
+
+// handleReport 返回单份选点报告详情；不带 id 时取最新一份。
+func (s *Service) handleReport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.reportStore == nil {
+		writeJSON(w, map[string]interface{}{"ok": false, "error": "选点报告数据库未初始化"})
+		return
+	}
+	var id int64
+	if raw := r.URL.Query().Get("id"); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n <= 0 {
+			writeJSON(w, map[string]interface{}{"ok": false, "error": "报告 id 不合法"})
+			return
+		}
+		id = n
+	} else {
+		list, err := s.reportStore.List(1)
+		if err != nil {
+			writeJSON(w, map[string]interface{}{"ok": false, "error": "读取选点报告失败：" + err.Error()})
+			return
+		}
+		if len(list) == 0 {
+			writeJSON(w, map[string]interface{}{"ok": false, "error": "暂无选点报告"})
+			return
+		}
+		id = list[0].ID
+	}
+	rep, err := s.reportStore.Get(id)
+	if err != nil {
+		writeJSON(w, map[string]interface{}{"ok": false, "error": "读取选点报告失败：" + err.Error()})
+		return
+	}
+	if rep == nil {
+		writeJSON(w, map[string]interface{}{"ok": false, "error": "报告不存在"})
+		return
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "report": rep})
+}
+
 // handleAccessLogStream 是访问日志的 SSE 长连接：
-// 1) 连上后立即把当前末尾 logMaxLines 条历史一次性补发给前端（event: history），
-//    接上的那一刻表格不空白；
-// 2) 之后切到 live：订阅 accessLogHub,每条新日志以 event: row 推送；
-// 3) 15s 一次心跳防连接超时。
+//  1. 连上后立即把当前末尾 logMaxLines 条历史一次性补发给前端（event: history），
+//     接上的那一刻表格不空白；
+//  2. 之后切到 live：订阅 accessLogHub,每条新日志以 event: row 推送；
+//  3. 15s 一次心跳防连接超时。
 //
 // 与原 GET /api/access-log 的区别：不再轮询、无空跑；日志写入的瞬间（毫秒级）
 // 就推到浏览器。已删除原端点 —— 历史 dump 与 live 都走这条 SSE。
@@ -889,8 +1143,21 @@ func (s *Service) runSelection() {
 		fmt.Printf("选点失败: %v\n", err)
 		s.fallbackDefaultNode()
 	}
-	// 无论成败都覆盖写报告：失败时也要能看到本次拉取/实测结果，而不是停留在上一次成功的旧报告。
-	RunReport.writeHTML(s.htmlDir)
+	// 无论成败都把本次报告写入 SQLite：失败时也能查看本次拉取/实测结果。
+	RunReport.ok = err == nil
+	if err != nil {
+		RunReport.errText = err.Error()
+	} else {
+		RunReport.errText = ""
+	}
+	RunReport.finished = time.Now()
+	if s.reportStore != nil {
+		if id, serr := s.reportStore.Save(RunReport.view()); serr != nil {
+			fmt.Printf("保存选点报告失败: %v\n", serr)
+		} else {
+			emitEvent("xpilot:report", map[string]interface{}{"id": id})
+		}
+	}
 
 	info := runInfo{Time: start, DurationS: dur.Seconds(), Winner: winner, Metrics: m}
 	if err != nil {
@@ -1281,7 +1548,7 @@ func (s *Service) probeAndDecide(cfg appConfig) runInfo {
 	info := runInfo{
 		Time:      start,
 		DurationS: 0, // 在最后填充
-		Winner:    fmt.Sprintf("体检 %s（%.0fms, 丢包 %d%%）",
+		Winner: fmt.Sprintf("体检 %s（%.0fms, 丢包 %d%%）",
 			currentNodeAddr(s.cfgDir), r.latencyMs, int(r.packetLoss*100)),
 		Metrics: metricsOf(r),
 	}

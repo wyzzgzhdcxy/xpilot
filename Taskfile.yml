@@ -1,0 +1,41 @@
+version: '3'
+
+vars:
+  APP_NAME: xpilot
+  BIN_DIR: build/bin
+  BUILD_TIME: '{{.BUILD_TIME | default ""}}'
+
+includes:
+  common: ./build/Taskfile.yml
+  windows: ./build/windows/Taskfile.yml
+
+tasks:
+  build:
+    summary: 构建 Windows 桌面版
+    cmds:
+      - task: windows:build
+
+  run:
+    summary: 构建并运行 Windows 桌面版
+    cmds:
+      - task: windows:run
+
+  dev:
+    summary: 开发模式（改 Go / Vue 前端源码自动重建并重启窗口）
+    cmds:
+      - wails3 dev -config ./build/config.yml
+
+  package:
+    summary: 打包 Windows 安装包（NSIS，需要 makensis）
+    cmds:
+      - task: windows:package
+
+  test:
+    summary: 运行全部单元测试
+    cmds:
+      - task: common:test
+
+  vet:
+    summary: 运行 go vet
+    cmds:
+      - task: common:vet

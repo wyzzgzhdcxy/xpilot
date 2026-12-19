@@ -5,3 +5,7 @@ config/
 logs/
 xpilot.log
 build/dist/
+
+build/bin/
+frontend/node_modules/
+frontend/dist/

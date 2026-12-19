@@ -13,8 +13,7 @@
 // ★ 踩过的坑：别用 requestAnimationFrame 量耗时 —— 无头模式 rAF 被节流到约 30fps，
 //   量出来恒定 ~33ms，与真实渲染开销无关，会得出「提速 1.0 倍」的假结论。
 //   必须用「赋值 + 读 offsetHeight 强制同步布局」才能量到真实 reflow 成本。
-// ★ 另一个坑：pacDomains 是 let 声明，不会挂到 window 上；CDP 的 evaluate 与页面
-//   同处一个全局作用域，直接按变量名引用即可（不要写 window.pacDomains）。
+// ★ Vue 版：域名清单通过 /api/file?name=pac 读取，并在页面 .domlist 容器上直接测渲染。
 // ★ 测量有波动（同一份代码两次跑可差一倍），比较时看数量级，别把 1~2ms 的差当结论。
 const http = require('http');
 
@@ -52,31 +51,42 @@ async function main() {
   await send('Emulation.setCPUThrottlingRate', { rate: 1 });
   await send('Page.navigate', { url: 'http://127.0.0.1:6001/' });
   await new Promise(r => setTimeout(r, 2500));
-  await evalJs(`showTab('tab-pac', document.querySelectorAll('.tabbtn')[4])`);
+  await evalJs(`document.querySelector('.tabbtn[data-page="pac"]').click()`);
   await new Promise(r => setTimeout(r, 1200));
 
   // 强制同步布局计入测量：赋值 → 读 offsetHeight
   const setup = await evalJs(`
-    var __all = pacDomains;
-    window.__bench = function(limit, iter) {
-      var box = document.querySelector('#fsrc-pac');
-      var all = __all;
-      var total = 0, worst = 0;
-      for (var k = 0; k < iter; k++) {
-        var shown = (limit > 0 && all.length > limit) ? all.slice(0, limit) : all;
-        var html = shown.map(function(d){
-          return d.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-        }).join(',');
-        var t0 = performance.now();
-        box.innerHTML = html;
-        void box.offsetHeight;       // 强制同步布局，把 reflow 计入
-        var dt = performance.now() - t0;
-        total += dt;
-        if (dt > worst) worst = dt;
+    (async () => {
+      const r = await (await fetch('/api/file?name=pac')).json();
+      if (!r.ok) return 'file-error:' + r.error;
+      const lines = String(r.content).split(/\\r?\\n/);
+      const start = lines.findIndex(l => /^\\s*var\\s+proxyList\\s*=/.test(l));
+      if (start < 0) return 'no-proxyList';
+      const all = [];
+      for (let i = start + 1; i < lines.length; i++) {
+        if (/^\\s*\\]/.test(lines[i])) break;
+        const m = lines[i].match(/^\\s*"([^"]*)"\\s*,?\\s*$/);
+        if (m) all.push(m[1]);
       }
-      return { avg: total / iter, worst: worst, len: box.innerHTML.length, h: box.offsetHeight };
-    };
-    __all ? 'ready:' + __all.length : 'no-data';
+      window.__bench = function(limit, iter) {
+        var box = document.querySelector('.domlist');
+        var total = 0, worst = 0;
+        for (var k = 0; k < iter; k++) {
+          var shown = (limit > 0 && all.length > limit) ? all.slice(0, limit) : all;
+          var html = shown.map(function(d){
+            return d.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+          }).join(',');
+          var t0 = performance.now();
+          box.innerHTML = html;
+          void box.offsetHeight;       // 强制同步布局，把 reflow 计入
+          var dt = performance.now() - t0;
+          total += dt;
+          if (dt > worst) worst = dt;
+        }
+        return { avg: total / iter, worst: worst, len: box.innerHTML.length, h: box.offsetHeight };
+      };
+      return all.length ? 'ready:' + all.length : 'no-data';
+    })()
   `);
   console.log('数据就绪:', setup);
   console.log('');
@@ -94,7 +104,6 @@ async function main() {
   console.log('=== 提速 ===');
   for (const n of [1000,300,100]) console.log('限制 '+n+' 条: ' + (results[0]/results[n]).toFixed(1) + ' 倍');
 
-  await evalJs(`renderPacDomains('')`);
   ws.close();
   process.exit(0);
 }

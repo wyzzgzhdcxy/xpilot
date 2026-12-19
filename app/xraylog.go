@@ -110,6 +110,7 @@ func (w *ownedLogWriter) Handle(msg log.Message) {
 		// body 末尾可能残留 \n,但 parseAccessLine 内部会 TrimSpace,不影响。
 		if row := parseAccessLine(ts + " " + body); row != nil {
 			globalAccessHub.publish(row)
+			notifyAccessLogChanged()
 		}
 	case *log.GeneralMessage:
 		// 只写 warning 及以上,与原生 logger 的 loglevel=warning 对齐。
@@ -117,6 +118,33 @@ func (w *ownedLogWriter) Handle(msg log.Message) {
 			w.writeTo(w.errorF, time.Now().Format("2006/01/02 15:04:05.000000"), msg.String())
 		}
 	}
+}
+
+// notifyAccessLogChanged 合并高频访问日志：200ms 内的多条新日志只发一次原生事件，
+// 前端收到后拉取 /api/access-log 快照，避免每条连接都触发一次 WebView 事件。
+var (
+	accessLogNotifyMu      sync.Mutex
+	accessLogNotifyPending bool
+)
+
+func notifyAccessLogChanged() {
+	if !hasEventSink() {
+		return
+	}
+	accessLogNotifyMu.Lock()
+	if accessLogNotifyPending {
+		accessLogNotifyMu.Unlock()
+		return
+	}
+	accessLogNotifyPending = true
+	accessLogNotifyMu.Unlock()
+
+	time.AfterFunc(200*time.Millisecond, func() {
+		accessLogNotifyMu.Lock()
+		accessLogNotifyPending = false
+		accessLogNotifyMu.Unlock()
+		emitEvent("xpilot:access-log", nil)
+	})
 }
 
 // writeTo 拼一行 "时间戳 内容\n" 写出。
@@ -332,4 +360,3 @@ func dumpRecentAccessRows(accessPath string, maxLines int) [][]string {
 	}
 	return rows
 }
-

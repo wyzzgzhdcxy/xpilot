@@ -124,6 +124,11 @@ func requireToken(token string, next http.Handler) http.Handler {
 			fmt.Fprint(w, `{"ok":false,"error":"未授权：缺少或错误的访问令牌"}`)
 			return
 		}
+		// 6001 端口只提供 PAC 文件，不再有登录页可跳转；令牌不对直接拒绝。
+		if r.URL.Path == "/pac" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusFound)
 	})
 }

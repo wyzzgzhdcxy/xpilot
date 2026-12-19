@@ -17,11 +17,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // pwaFiles 是 PWA 运行必需的文件（缺一个浏览器就会判定"不可安装"）。
 var pwaFiles = []string{
-	"console.html",
 	"manifest.webmanifest",
 	"sw.js",
 	"icon-192.png",
@@ -51,7 +51,14 @@ func newPWAServer(t *testing.T) *httptest.Server {
 			t.Fatalf("写入临时文件 %s 失败: %v", name, err)
 		}
 	}
-	s := &Service{htmlDir: htmlDir}
+	index := `<!DOCTYPE html><html><head>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#1e3a8a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+</head><body><script>navigator.serviceWorker.register('/sw.js', { scope: '/' })</script></body></html>`
+	s := &Service{htmlDir: htmlDir, webFS: fstest.MapFS{
+		"index.html": &fstest.MapFile{Data: []byte(index)},
+	}}
 	srv := httptest.NewServer(loopbackOnly(s.newMux()))
 	t.Cleanup(srv.Close)
 	return srv

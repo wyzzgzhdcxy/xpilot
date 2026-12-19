@@ -5,7 +5,7 @@
 //      msedge --headless=new --remote-debugging-port=9222 --user-data-dir=<临时目录> about:blank
 //   2) node tools/verify_console.js
 //
-// ★ 坑：pacDomains 是 let 声明，不挂 window；CDP evaluate 与页面同作用域，直接按名引用。
+// ★ Vue 版页面切换：点击侧边栏按钮 .tabbtn[data-page="..."]，每个菜单只挂载当前页面组件。
 // ★ 坑：无头模式 rAF 被节流到 ~30fps，不要用 rAF 量耗时（详见 bench_pac_frame.js）。
 const PAGE = process.env.XPILOT_PAGE || 'http://127.0.0.1:8888/';
 
@@ -39,14 +39,12 @@ async function cdp() {
   await c.send('Page.navigate', { url: PAGE });
   await new Promise(r => setTimeout(r, 2500));
 
-  // ★ 坑：非当前标签的 .tabpage 是 display:none，其内部元素 getBoundingClientRect()
-  //   全返回 0。所以量 PAC 卡片布局前必须先 showTab 切过去（并等一次文件加载）。
-  //   showTab 的签名是 (id, btn)，btn 会加 .active 类，所以要传对应的 .tabbtn 元素。
-  const nav = async (tabId, waitMs) => {
+  // 量页面布局前必须先切到对应菜单（并等一次接口/文件加载）。
+  const nav = async (page, waitMs) => {
     await c.evalIn(`(() => {
-      const btn = document.querySelector('.tabbtn[onclick*="${tabId}"]')
+      const btn = document.querySelector('.tabbtn[data-page="${page}"]')
                || document.querySelectorAll('.tabbtn')[0];
-      if (typeof showTab === 'function') showTab('${tabId}', btn);
+      if (btn) btn.click();
       return true;
     })()`);
     await new Promise(r => setTimeout(r, waitMs || 1500));
@@ -69,7 +67,7 @@ async function cdp() {
   })()`));
 
   // ---- B. PAC 规则页：搜索框布局（必须切页，否则 rect 全 0）----
-  await nav('tab-pac', 2500);
+  await nav('pac', 2500);
   Object.assign(out, await c.evalIn(`(() => {
     const rep = {};
     const ps = document.querySelector('.pacsearch');
@@ -93,12 +91,12 @@ async function cdp() {
   })()`));
 
   // ---- C. 访问日志页：200 行上限 ----
-  await nav('tab-log', 2500);
+  await nav('log', 2500);
   Object.assign(out, await c.evalIn(`(() => {
     const rep = {};
     rep.logStatText = (document.getElementById('logStat')||{}).textContent || '';
     // 表格行数应 <= 200
-    const rows = document.querySelectorAll('#logBody tr, #logTbl tbody tr');
+    const rows = document.querySelectorAll('.log-tbl tbody tr');
     rep.logRowCount = rows.length;
     rep.logRowsWithinLimit = rows.length <= 200;
     return rep;

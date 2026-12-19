@@ -14,8 +14,8 @@ import (
 	"github.com/xtls/xray-core/common/net"
 )
 
-// 用假数据渲染报告，验证 HTML 各关键区块都存在。
-func TestReportHTML(t *testing.T) {
+// 用假数据写入报告数据库，验证报告 JSON 与 SQLite 读写都正常。
+func TestReportStoredInSQLite(t *testing.T) {
 	RunReport = reportData{Started: time.Now().Add(-time.Minute), proto: "vless"}
 	RunReport.addSub("https://example.com/sub?token=a", 3, "")
 	RunReport.addSub("https://bad.example.com/sub", 0, "HTTP 503: boom")
@@ -36,18 +36,52 @@ func TestReportHTML(t *testing.T) {
 		{link: links[0], name: "节点甲", addr: "a.com:443", latencyMs: 88, speedBps: 12.9e6, speedText: "12.90 MB/s", candidate: true},
 	})
 	RunReport.setWinner(links[0])
+	RunReport.ok = true
+	RunReport.finished = time.Now()
 
-	dir := t.TempDir()
-	RunReport.writeHTML(dir)
-	data, err := os.ReadFile(filepath.Join(dir, "xpilot-report.html"))
+	store, err := OpenReportStore(filepath.Join(t.TempDir(), "reports.db"))
+	if err != nil {
+		t.Fatalf("打开报告数据库失败: %v", err)
+	}
+	defer store.Close()
+
+	id, err := store.Save(RunReport.view())
+	if err != nil {
+		t.Fatalf("保存报告失败: %v", err)
+	}
+	if id <= 0 {
+		t.Fatalf("报告 id = %d，期望正数", id)
+	}
+	list, err := store.List(10)
+	if err != nil {
+		t.Fatalf("查询报告列表失败: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != id || list[0].Winner != "节点甲" || !list[0].OK || list[0].NodeCount != 3 {
+		t.Fatalf("报告摘要不符: %+v", list)
+	}
+	got, err := store.Get(id)
 	if err != nil {
 		t.Fatalf("读取报告失败: %v", err)
 	}
-	s := string(data)
-	for _, want := range []string{"节点甲", "节点乙", "12.90 MB/s", "210 ms", "最终节点", "HTTP 503", "TCP 不通", "延迟对比", "下载速度对比"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("报告缺少 %q", want)
-		}
+	if got == nil {
+		t.Fatal("报告不存在")
+	}
+	if got.Winner != "节点甲" || got.TotalRaw != 5 || got.Deduped != 3 || got.Verified != 2 || got.SubsOK != 1 || got.SubsTotal != 2 {
+		t.Errorf("报告统计不符: winner=%q raw=%d deduped=%d verified=%d subs=%d/%d",
+			got.Winner, got.TotalRaw, got.Deduped, got.Verified, got.SubsOK, got.SubsTotal)
+	}
+	seen := map[string]reportNodeView{}
+	for _, n := range got.Nodes {
+		seen[n.Name] = n
+	}
+	if a := seen["节点甲"]; !a.Winner || !a.LatencyOK || a.LatencyMs != 88 || a.SpeedText != "12.90 MB/s" {
+		t.Errorf("节点甲报告数据不符: %+v", a)
+	}
+	if b := seen["节点乙"]; b.Winner || !b.LatencyOK || b.LatencyMs != 210 || !b.Candidate {
+		t.Errorf("节点乙报告数据不符: %+v", b)
+	}
+	if c := seen["节点丙"]; c.XrayTested || c.LatencyOK || c.LatencyMs != 0 || c.TCPOK {
+		t.Errorf("节点丙报告数据不符: %+v", c)
 	}
 }
 
@@ -134,7 +168,7 @@ func TestSanitizeNodeLink(t *testing.T) {
 		// 真实 link 形态（用户的 defaultNodeLink 全字段）
 		{
 			name: "full link with all params escaped",
-			in: "vless://5230655e-cc0a-4432-8676-e2da3429a5ec@103.212.187.40:34433?encryption=none" + "\u0026" + "flow=xtls-rprx-vision" + "\u0026" + "security=reality" + "\u0026" + "sni=www.apple.com" + "\u0026" + "fp=chrome" + "\u0026" + "pbk=xxx" + "\u0026" + "sid=a01cc704" + "\u0026" + "type=tcp#x",
+			in:   "vless://5230655e-cc0a-4432-8676-e2da3429a5ec@103.212.187.40:34433?encryption=none" + "\u0026" + "flow=xtls-rprx-vision" + "\u0026" + "security=reality" + "\u0026" + "sni=www.apple.com" + "\u0026" + "fp=chrome" + "\u0026" + "pbk=xxx" + "\u0026" + "sid=a01cc704" + "\u0026" + "type=tcp#x",
 			want: "vless://5230655e-cc0a-4432-8676-e2da3429a5ec@103.212.187.40:34433?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.apple.com&fp=chrome&pbk=xxx&sid=a01cc704&type=tcp#x",
 		},
 		// 已经是正常 & 的 link,应该原样返回
@@ -223,10 +257,11 @@ func TestBuildXrayConfigEscapedLink(t *testing.T) {
 }
 
 // 入站监听地址必须随 withRouting 变化：
-//   主实例（withRouting=true）监听 0.0.0.0 —— 局域网手机才能把
-//   「本机局域网 IP:10808」直接填成 SOCKS5/HTTP 代理接入，不必走 PAC。
-//   测速实例（withRouting=false）只监听回环 —— 选点期间会同时跑起多个随机端口的
-//   xray 实例，它们没有鉴权，一旦对外监听就是同网段任意设备可用的开放代理。
+//
+//	主实例（withRouting=true）监听 0.0.0.0 —— 局域网手机才能把
+//	「本机局域网 IP:10808」直接填成 SOCKS5/HTTP 代理接入，不必走 PAC。
+//	测速实例（withRouting=false）只监听回环 —— 选点期间会同时跑起多个随机端口的
+//	xray 实例，它们没有鉴权，一旦对外监听就是同网段任意设备可用的开放代理。
 func TestBuildXrayConfigListenAddr(t *testing.T) {
 	link := "vless://11111111-2222-3333-4444-555555555555@127.0.0.1:1?type=tcp&security=none#listen-test"
 
@@ -270,12 +305,15 @@ func TestBuildXrayConfigListenAddr(t *testing.T) {
 // TestParseAccessLinesRealFormat 盯的是**本机日志的实际形态**，三处都曾是页面上看得见的 bug：
 //
 // ① 走向列：实际日志用 `>>` 分隔（不是 `->`），早期只识别 `->`，
+//
 //	于是整串 "mixed-in >> proxy" 原样进了徽标，把右侧列撑成两行。
 //
 // ② 目标列：开启嗅探后网络类型位置留空，目标写成 `//collector.github.com:443`，
+//
 //	早期直接透传，页面上就出现了突兀的 `//` 开头。
 //
 // ③ 来源/目标列：日志里几乎都带 `tcp:` 前缀，冗长且无排查价值，把列挤爆导致
+//
 //	排版重叠；目标列更是同列里一半带 `tcp:` 一半不带，看着就像 bug。故统一剥掉。
 func TestParseAccessLinesRealFormat(t *testing.T) {
 	lines := []string{
@@ -344,7 +382,6 @@ func TestTailFile(t *testing.T) {
 		t.Errorf("文件不存在应返回 IsNotExist，得到 %v", err)
 	}
 }
-
 
 func pad2(n int) string {
 	if n < 10 {
@@ -476,20 +513,20 @@ func TestMigrateAndRelease(t *testing.T) {
 		t.Errorf("迁移后源文件应被删除")
 	}
 
-	// 释放：console.html 与 pac 出现；已有 pac 不被覆盖
+	// 释放：pac 出现；已有 pac 不被覆盖；Vue 页面不再释放到磁盘
 	ReleaseEmbedded(baseDir, os.DirFS(".."))
-	if _, err := os.Stat(filepath.Join(baseDir, "html", "console.html")); err != nil {
-		t.Errorf("console.html 应被释放: %v", err)
+	if _, err := os.Stat(filepath.Join(baseDir, "html", "console.html")); !os.IsNotExist(err) {
+		t.Errorf("Vue 页面不应再释放 console.html")
 	}
 	got, _ = os.ReadFile(filepath.Join(baseDir, "html", "pac"))
 	if string(got) != "PAC" {
 		t.Errorf("已存在的 pac 不应被释放模板覆盖，内容 %q", got)
 	}
 
-	// 空目录首次运行：全部资源释放（console.html、pac、geo 资产）
+	// 空目录首次运行：释放 pac、geo 资产与 PWA 资源
 	fresh := t.TempDir()
 	ReleaseEmbedded(fresh, os.DirFS(".."))
-	for _, name := range []string{"html/console.html", "html/pac", "html/geoip.dat", "html/geosite.dat"} {
+	for _, name := range []string{"html/pac", "html/geoip.dat", "html/geosite.dat", "html/manifest.webmanifest"} {
 		if _, err := os.Stat(filepath.Join(fresh, filepath.FromSlash(name))); err != nil {
 			t.Errorf("首次运行应释放 %s: %v", name, err)
 		}
@@ -605,7 +642,6 @@ func waitFileContains(path, needle string, timeout time.Duration) bool {
 	return false
 }
 
-
 // loadSelectHistory：启动时从 logs/xpilot-select.log 反序列化恢复内存 history,
 // 让界面与文件保持一致。覆盖：文件不存在、空文件、坏行跳过、超 HistoryLimit 截断。
 func TestLoadSelectHistory(t *testing.T) {
@@ -654,7 +690,7 @@ func TestLoadSelectHistory(t *testing.T) {
 	b.WriteString(`{"winner":"good-1","ok":true}` + "\n")
 	b.WriteString("{this is not json}\n")
 	b.WriteString(`{"winner":"good-2","ok":true}` + "\n")
-	b.WriteString(`{"winner":"good-3"` + "\n")  // 半截行后跟换行符(模拟崩溃遗留)
+	b.WriteString(`{"winner":"good-3"` + "\n") // 半截行后跟换行符(模拟崩溃遗留)
 	b.WriteString(`{"winner":"good-4","ok":true}` + "\n")
 	os.WriteFile(path, []byte(b.String()), 0o644)
 	s = &Service{LogDir: LogDir}
@@ -689,10 +725,6 @@ func TestLoadSelectHistory(t *testing.T) {
 	}
 }
 
-
-
-
-
 // TestFmtSpeed:fmtSpeed 把 B/s 分级成人读单位,与控制台 fmtSpeed 一致。
 //
 // 实际行为(科学计数 1e3=1000、1e6=1MB/s 等):
@@ -704,13 +736,13 @@ func TestFmtSpeed(t *testing.T) {
 		want string
 	}{
 		{0, "0 B/s"},
-		{-100, "-100 B/s"},       // fmtSpeed 不判负,严格按数字输出
-		{500, "500 B/s"},         // 500 < 1e3,走 default
-		{999, "999 B/s"},         // 999 < 1e3,走 default(注意不是 1024 边界,是 1000)
-		{1000, "1.0 KB/s"},       // 1e3 边界,跨入 KB/s 档,%.1f
-		{1023, "1.0 KB/s"},       // 同上,>= 1e3 都进 KB/s
+		{-100, "-100 B/s"}, // fmtSpeed 不判负,严格按数字输出
+		{500, "500 B/s"},   // 500 < 1e3,走 default
+		{999, "999 B/s"},   // 999 < 1e3,走 default(注意不是 1024 边界,是 1000)
+		{1000, "1.0 KB/s"}, // 1e3 边界,跨入 KB/s 档,%.1f
+		{1023, "1.0 KB/s"}, // 同上,>= 1e3 都进 KB/s
 		{1500, "1.5 KB/s"},
-		{999999, "1000.0 KB/s"},  // 999999 < 1e6,还在 KB/s 档(快饱和到带"1000.0 KB/s",但不会进 MB/s)
+		{999999, "1000.0 KB/s"},        // 999999 < 1e6,还在 KB/s 档(快饱和到带"1000.0 KB/s",但不会进 MB/s)
 		{1024 * 1024, "1.05 MB/s"},     // 1MB / 1e6 = 1.048576,%.2f
 		{5 * 1024 * 1024, "5.24 MB/s"}, // 5MB / 1e6 = 5.24288
 		{1024 * 1024 * 1024, "1.07 GB/s"},

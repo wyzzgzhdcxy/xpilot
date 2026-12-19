@@ -1,11 +1,11 @@
-// xpilot 常驻代理管家入口。
+// xpilot 常驻代理管家入口（Wails v3 桌面版）。
 //
-// 业务实现见 app 包；本文件只负责拉起：
+// 业务实现见 app 包；本文件只负责通用 bootstrap：
 //   - 内嵌资源与旧文件迁移（app.ReleaseEmbedded / app.MigrateLegacyFiles）
 //   - 用户数据目录、html/config/logs 目录创建
 //   - 接管 stdout 到 logs/xpilot.log（windowsgui 模式无控制台）
 //   - Web 控制台 + PAC + 调度循环（app.Service）
-//   - 看门狗 / 体检 / 选点主入口（svc.Listen / svc.Loops / svc.EnsurePAC）
+//   - 进入桌面版（Wails v3 窗口）：desktop_wails.go
 //
 // 内嵌资源（//go:embed 不支持 .. 路径）必须留在 main 包：html/ 目录与本文件同级，
 // 把 embed.FS 通过 app.EmbeddedAssets 暴露给 app 包使用。
@@ -14,6 +14,7 @@ package main
 import (
 	"embed"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -21,10 +22,22 @@ import (
 	"xpilot/app"
 )
 
-//go:embed html/console.html html/pac html/geoip.dat html/geosite.dat
+// Version 是应用版本号（与 build/config.yml 的 info.version 保持一致）。
+var Version = "1.0.0"
+
+// BuildTime 由构建时通过 -ldflags 注入，例如：
+//
+//	-X main.BuildTime=2026-12-19T14:00:00
+var BuildTime = "dev"
+
+//go:embed html/pac html/geoip.dat html/geosite.dat
 //go:embed html/manifest.webmanifest html/sw.js
 //go:embed html/icon-192.png html/icon-512.png html/icon-maskable-512.png html/apple-touch-icon.png html/favicon-32.png
 var embeddedFS embed.FS
+
+// 前端是 Vite 构建出的 frontend/dist，整个目录编译进 exe；运行期不再把页面释放到磁盘。
+//go:embed all:frontend/dist
+var frontendDist embed.FS
 
 func main() {
 	app.RunReport.Started = time.Now()
@@ -54,9 +67,11 @@ func main() {
 
 	if f, err := os.OpenFile(filepath.Join(baseDir, "logs", "xpilot.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 		os.Stdout = f
+		os.Stderr = f
 		defer f.Close()
 	}
 	fmt.Printf("运行数据目录: %s\n", baseDir)
+	fmt.Printf("xpilot 启动，构建时间: %s\n", BuildTime)
 
 	app.MigrateLegacyFiles(exeDir, baseDir)
 	app.ReleaseEmbedded(baseDir, embeddedFS)
@@ -68,6 +83,11 @@ func main() {
 	}
 
 	svc := app.NewService(baseDir)
+	if sub, err := fs.Sub(frontendDist, "frontend/dist"); err == nil {
+		svc.SetWebAssets(sub)
+	} else {
+		fmt.Printf("警告: 前端资源加载失败: %v\n", err)
+	}
 
 	app.SetupXrayAssetLocation(filepath.Join(baseDir, "html"))
 
@@ -75,15 +95,8 @@ func main() {
 		fmt.Printf("警告: 接管 xray 日志失败，访问日志将不可用: %v\n", err)
 	}
 
-	svc.EnsurePAC()
-	if !app.PortListening(app.FixedMainPort) {
-		if err := svc.StartMainFromConfig(); err == nil {
-			fmt.Println("已用现有配置恢复主实例")
-		}
-	}
-
-	go svc.Listen()
-	go svc.Loops()
-
-	select {}
+	// 桌面版在此处完成 Wails 单实例检测（第二个实例会直接退出并唤醒已有窗口），
+	// 因此 EnsurePAC / 主实例恢复 / HTTP 监听统一下沉到 runApp，避免第二实例
+	// 在退出前误改注册表 PAC 或抢占 10808 端口。
+	runApp(svc, baseDir)
 }

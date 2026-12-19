@@ -1,6 +1,6 @@
 // shot.js —— 用 Edge CDP 给控制台各标签页截图（零依赖）。
 // 用法: node tools/shot.js [输出目录]
-// ★ 坑：非当前 .tabpage 是 display:none，截图前必须 showTab 切过去，否则拍到空白。
+// Vue 版控制台在侧边栏点击菜单切换页面；每个按钮带 data-page（status/cfg/route/log/pac/xray/xpilot）。
 const PAGE = process.env.XPILOT_PAGE || 'http://127.0.0.1:6001/';
 const OUT = process.argv[2] || 'C://Users//wangchaojun//AppData//Local//Temp//xpilot-shots';
 const fs = require('fs');
@@ -25,9 +25,9 @@ async function cdp() {
   await c.send('Page.navigate', { url: PAGE });
   await new Promise(r => setTimeout(r, 3000));
 
-  for (const [tab, name] of [['tab-status', 'status'], ['tab-pac', 'pac'], ['tab-log', 'log']]) {
+  for (const [tab, name] of [['status', 'status'], ['pac', 'pac'], ['log', 'log']]) {
     await c.send('Runtime.evaluate', { expression:
-      `(() => { const b = document.querySelector('.tabbtn[onclick*="${tab}"]'); if (typeof showTab==='function') showTab('${tab}', b); return 1; })()` });
+      `(() => { const b = document.querySelector('.tabbtn[data-page="${tab}"]'); if (b) b.click(); return 1; })()` });
     await new Promise(r => setTimeout(r, 2500));
     const r = await c.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
     const f = `${OUT}\\${name}.png`;

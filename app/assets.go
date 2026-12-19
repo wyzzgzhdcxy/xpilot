@@ -1,6 +1,6 @@
 package app
 
-// 内嵌资源与用户数据目录：html/ 下的全部资源（控制台页面、PAC、geoip/geosite 资产）
+// 内嵌资源与用户数据目录：PAC、PWA 资源、geoip/geosite 资产
 // 编译进 exe，首次运行释放到用户数据目录的 html/ 文件夹；geo 资产也从那里加载。
 // 配置、日志等运行期文件同样集中在数据目录，exe 保持单文件、可在任意位置离线运行。
 //
@@ -15,8 +15,9 @@ import (
 )
 
 // 随 exe 分发的资源文件（位于项目 html/ 目录，构建时必须齐全），统一释放到 html/。
-// config.json / xpilot.json / xpilot-report.html 是运行期生成的状态文件，不内嵌：
-// xpilot.json 缺失时由 loadConfig 用默认参数创建，config.json 由选点成功后生成。
+// config.json / xpilot.json / reports.db 是运行期生成的状态文件，不内嵌：
+// xpilot.json 缺失时由 loadConfig 用默认参数创建，config.json 由选点成功后生成，
+// reports.db 由选点流程写入报告数据。
 type embeddedFile struct {
 	name string // 项目 html/ 下的文件名
 	sub  string // 数据目录里的释放子目录（空为根部）
@@ -27,8 +28,7 @@ type embeddedFile struct {
 }
 
 var embeddedFiles = []embeddedFile{
-	// 程序文件：每次启动覆盖
-	{"console.html", "html", true},
+	// 程序文件：每次启动覆盖（Vue 页面在 exe 内存中，不在此列）
 	{"manifest.webmanifest", "html", true},
 	{"sw.js", "html", true},
 	{"icon-192.png", "html", true},
@@ -82,7 +82,7 @@ func AppDataDir() (string, error) {
 }
 
 // ReleaseEmbedded 把内嵌资源释放到用户数据目录。
-// 程序文件（console.html 与 PWA 资源）每次启动都用 exe 内嵌版本覆盖，
+// 程序文件（PWA 资源）每次启动都用 exe 内嵌版本覆盖，
 // 保证页面与程序版本一致；用户文件（pac、geo 资产）只在缺失时写出，不覆盖用户修改。
 func ReleaseEmbedded(baseDir string, assets fs.FS) {
 	for _, ef := range embeddedFiles {
@@ -111,7 +111,7 @@ func writeIfMissing(path string, data []byte) {
 
 // MigrateLegacyFiles 把旧版本散落在 exe 目录里的运行文件迁到用户数据目录。
 // 兼容 exe 根目录、config/、html/、logs/ 四个历史位置；目标已存在时不覆盖。
-// console.html 不迁移：它已内嵌进 exe，以 exe 内的版本为准，缺失时自动重新释放。
+// Vue 页面已内嵌进 exe（frontend/dist），不再释放到数据目录。
 func MigrateLegacyFiles(exeDir, baseDir string) {
 	type group struct {
 		names []string
@@ -166,7 +166,8 @@ func renameIfBothAbsent(src, dst string) {
 
 // moveIfExist 把 src 移动到 dst；目标已存在则不动，src 不存在返回 false。
 // 跨盘（如 exe 在 D:、数据目录在 C:）用复制+删源实现移动。
-func moveIfExist(src, dst string) bool {	if _, err := os.Stat(src); err != nil {
+func moveIfExist(src, dst string) bool {
+	if _, err := os.Stat(src); err != nil {
 		return false
 	}
 	if _, err := os.Stat(dst); err == nil {
