@@ -4,9 +4,7 @@ package main
 //
 // 为什么需要这条测试：//go:embed 的文件清单是手写的字符串列表，
 // 而 app 包的 embeddedFiles 是另一份独立的列表。两边只要有一处漏写，
-// 编译照样通过（embed 只是少内嵌了一个文件），但程序启动时那个资源就**静默缺失**：
-//
-//   - 少了 manifest / sw.js / 图标 → 浏览器判定"不可安装"，而且没有任何报错
+// 编译照样通过（embed 只是少内嵌了一个文件），但程序启动时那个资源就**静默缺失**。
 //
 // 所以这里直接对着 embeddedFS 点名检查，把这类错误挡在构建期。
 
@@ -20,19 +18,13 @@ import (
 )
 
 // requiredEmbedded 是运行必需的内嵌资源。
-// 与 app 包的 embeddedFiles 对应：程序文件（页面、PWA 资源）每次启动覆盖，
-// 用户文件（pac、geo 资产）缺失时释放。
+// 其中 pac、geoip.dat、geosite.dat 缺失时释放到用户数据目录；
+// icon-512.png 仅在内存中供桌面托盘使用，不释放到磁盘。
 var requiredEmbedded = []string{
 	"html/pac",
 	"html/geoip.dat",
 	"html/geosite.dat",
-	"html/manifest.webmanifest",
-	"html/sw.js",
-	"html/icon-192.png",
 	"html/icon-512.png",
-	"html/icon-maskable-512.png",
-	"html/apple-touch-icon.png",
-	"html/favicon-32.png",
 }
 
 func TestFrontendEmbedded(t *testing.T) {

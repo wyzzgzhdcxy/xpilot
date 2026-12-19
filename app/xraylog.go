@@ -339,7 +339,7 @@ func tailFile(path string, maxBytes int64) (lines []string, truncated bool, err 
 // 前端表格的截断都引这个数 —— 单一权威来源。
 const (
 	logTailMaxBytes = 512 * 1024
-	logMaxLines     = 200
+	logMaxLines     = 20
 )
 
 // dumpRecentAccessRows 返回末尾 N 条解析好的四元组,新纪录在前。文件不存在

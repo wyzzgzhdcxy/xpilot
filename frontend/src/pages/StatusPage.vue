@@ -124,8 +124,10 @@ const statusNote = computed(() => {
   return '尚未选点'
 })
 
+const HIST_DISPLAY_LIMIT = 10
+
 const historyRows = computed(() => {
-  const hist = state.history || []
+  const hist = (state.history || []).slice(-HIST_DISPLAY_LIMIT)
   const rows = []
   const never = !state.lastRun || !state.lastRun.time || String(state.lastRun.time).startsWith('0001')
 
@@ -161,9 +163,10 @@ const historyRows = computed(() => {
 
 const historyStat = computed(() => {
   const n = state.history.length
-  const limit = state.historyLimit || 0
-  return '共 ' + n + ' 条' + (n >= limit ? '（上限 ' + limit + ' 条）' : '') +
-    ' · 完整记录见 logs/xpilot-select.log'
+  const head = n > HIST_DISPLAY_LIMIT
+    ? '最近 ' + HIST_DISPLAY_LIMIT + ' 条（共 ' + n + ' 条）'
+    : '共 ' + n + ' 条'
+  return head + ' · 完整记录见 logs/xpilot-select.log'
 })
 
 function rowClass(row) {

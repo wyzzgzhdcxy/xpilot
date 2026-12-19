@@ -528,13 +528,16 @@ func TestMigrateAndRelease(t *testing.T) {
 		t.Errorf("已存在的 pac 不应被释放模板覆盖，内容 %q", got)
 	}
 
-	// 空目录首次运行：释放 pac、geo 资产与 PWA 资源
+	// 空目录首次运行：释放 pac 与 geo 资产；托盘图标不释放到磁盘
 	fresh := t.TempDir()
 	ReleaseEmbedded(fresh, os.DirFS(".."))
-	for _, name := range []string{"html/pac", "html/geoip.dat", "html/geosite.dat", "html/manifest.webmanifest"} {
+	for _, name := range []string{"html/pac", "html/geoip.dat", "html/geosite.dat"} {
 		if _, err := os.Stat(filepath.Join(fresh, filepath.FromSlash(name))); err != nil {
 			t.Errorf("首次运行应释放 %s: %v", name, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(fresh, "html", "icon-512.png")); !os.IsNotExist(err) {
+		t.Errorf("托盘图标 icon-512.png 不应释放到磁盘")
 	}
 }
 

@@ -1,7 +1,6 @@
 package app
 
-// WebHandler 是 Wails v3 桌面窗口的资产入口：它必须和浏览器访问 6001 时
-// 提供同一套页面/静态资源，否则桌面窗口会出现「页面打不开、图标 404」。
+// WebHandler 是 Wails v3 桌面窗口的资产入口，提供前端 Vue 页面与静态资源。
 // 这里用 httptest 直接验证同源路由，不依赖 Wails 运行时。
 
 import (
@@ -16,21 +15,12 @@ import (
 	"time"
 )
 
-func TestWebHandlerServesVueAndPWA(t *testing.T) {
+func TestWebHandlerServesVue(t *testing.T) {
 	dir := t.TempDir()
 	htmlDir := filepath.Join(dir, "html")
 	webDir := filepath.Join(dir, "web")
 	for _, d := range []string{htmlDir, filepath.Join(webDir, "assets")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	files := map[string]string{
-		"manifest.webmanifest": `{"name":"xpilot"}`,
-		"icon-192.png":         "not-a-real-png",
-	}
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(htmlDir, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -54,9 +44,6 @@ func TestWebHandlerServesVueAndPWA(t *testing.T) {
 		{"/", http.StatusOK, "xpilot vue"},
 		{"/some/spa/route", http.StatusOK, "xpilot vue"},
 		{"/assets/app.js", http.StatusOK, "console.log"},
-		{"/manifest.webmanifest", http.StatusOK, "xpilot"},
-		{"/icons/icon-192.png", http.StatusOK, ""},
-		{"/icons/nope.png", http.StatusNotFound, ""},
 	}
 	for _, tt := range tests {
 		resp, err := http.Get(srv.URL + tt.path)

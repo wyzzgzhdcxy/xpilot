@@ -2,7 +2,7 @@
   <section class="panel">
     <div class="panel-head">
       <h2>最近访问</h2>
-      <span class="panel-meta">最近 200 条 · 事件推送</span>
+      <span class="panel-meta">最近 20 条 · 事件推送</span>
     </div>
     <p class="hint">来自 logs/xpilot-access.log，显示每个连接的实际走向。</p>
     <div class="logbar">
@@ -28,7 +28,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Events } from '@wailsio/runtime'
 
-const LOG_MAX = 200
+const LOG_MAX = 20
 const rows = ref([])
 const filter = ref('')
 let loading = false

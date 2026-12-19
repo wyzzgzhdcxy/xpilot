@@ -529,69 +529,6 @@ func isLoopbackRemote(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ---------- PWA 资源 ----------
-
-// pwaIcons 是允许通过 /icons/ 访问的图标文件名白名单。
-// 只放行这几个：直接挂 FileServer 会把整个 html 目录（含 pac、geoip.dat
-// 这些不该再开一个入口的运行文件）也暴露出去。
-var pwaIcons = map[string]bool{
-	"icon-192.png":          true,
-	"icon-512.png":          true,
-	"icon-maskable-512.png": true,
-	"apple-touch-icon.png":  true,
-	"favicon-32.png":        true,
-}
-
-// manifestHandler 提供 PWA 的 webmanifest。
-// Content-Type 必须是 application/manifest+json，否则 Chrome 不认这个清单。
-func (s *Service) manifestHandler(w http.ResponseWriter, r *http.Request) {
-	data, err := os.ReadFile(filepath.Join(s.htmlDir, "manifest.webmanifest"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "application/manifest+json")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Write(data)
-}
-
-// swHandler 提供 Service Worker 脚本。
-//
-// Cache-Control: no-cache —— SW 脚本必须每次回源校验，否则浏览器会一直用
-// 旧副本，PWA 的版本更新就永远推不下去。
-//
-// Service-Worker-Allowed: / —— 脚本本身就在根路径 /sw.js，默认作用域已经是 "/"，
-// 这行是冗余保险：万一以后挪到子目录，作用域不会意外收窄。
-func (s *Service) swHandler(w http.ResponseWriter, r *http.Request) {
-	data, err := os.ReadFile(filepath.Join(s.htmlDir, "sw.js"))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	w.Header().Set("Service-Worker-Allowed", "/")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Write(data)
-}
-
-// iconHandler 提供 PWA 图标（PNG）。
-func (s *Service) iconHandler(w http.ResponseWriter, r *http.Request) {
-	name := path.Base(r.URL.Path)
-	if !pwaIcons[name] {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := os.ReadFile(filepath.Join(s.htmlDir, name))
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "image/png")
-	// 图标是内容不变的静态资源，可以放心让浏览器缓存一段时间。
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.Write(data)
-}
-
 func (s *Service) handleOpenRegedit(w http.ResponseWriter, r *http.Request) {
 	if err := s.openRegedit(); err != nil {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error()})
@@ -602,19 +539,11 @@ func (s *Service) handleOpenRegedit(w http.ResponseWriter, r *http.Request) {
 
 // ---------- HTTP ----------
 
-// newMux 构建 HTTP 路由表。
-//
-// 单独抽出来是为了能在测试里用 httptest 起一个真实的服务实例，
-// 直接验证 PWA 资源（manifest / sw.js / 图标）的响应码、Content-Type 与内容，
-// 而不用去占用 6001 端口、更不用真的跑起主实例。
+// newMux 构建 HTTP 路由表（供 Wails 桌面窗口同源服务及测试使用）。
 func (s *Service) newMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.serveWeb)
 	mux.HandleFunc("/pac", s.pacHandler("pac"))
-	// PWA：清单、Service Worker、图标。缺任何一个浏览器都会判定"不可安装"。
-	mux.HandleFunc("/manifest.webmanifest", s.manifestHandler)
-	mux.HandleFunc("/sw.js", s.swHandler)
-	mux.HandleFunc("/icons/", s.iconHandler)
 	mux.HandleFunc("/api/config", s.handleConfig) // GET=页面加载时的参数与状态快照，POST=保存参数
 	mux.HandleFunc("/api/run", s.handleRun)
 	mux.HandleFunc("/api/select-with-check", s.handleSelectWithCheck)
@@ -629,7 +558,7 @@ func (s *Service) newMux() *http.ServeMux {
 }
 
 // pacMux 是 6001 端口唯一的 HTTP 路由：只提供 PAC 文件。
-// 6001 不再暴露控制台页面、PWA 资源或任何 /api 接口 —— 控制台只存在于桌面窗口内。
+// 6001 不再暴露控制台页面或任何 /api 接口 —— 控制台只存在于桌面窗口内。
 func (s *Service) pacMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/pac", s.pacHandler("pac"))

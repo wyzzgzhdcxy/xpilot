@@ -31,8 +31,8 @@ var Version = "1.0.0"
 var BuildTime = "dev"
 
 //go:embed html/pac html/geoip.dat html/geosite.dat
-//go:embed html/manifest.webmanifest html/sw.js
-//go:embed html/icon-192.png html/icon-512.png html/icon-maskable-512.png html/apple-touch-icon.png html/favicon-32.png
+// html/icon-512.png 仅在内存中供桌面托盘使用，不再释放到用户数据目录。
+//go:embed html/icon-512.png
 var embeddedFS embed.FS
 
 // 前端是 Vite 构建出的 frontend/dist，整个目录编译进 exe；运行期不再把页面释放到磁盘。
