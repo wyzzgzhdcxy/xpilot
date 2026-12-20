@@ -154,7 +154,7 @@ Firefox 默认不跟随系统 PAC，需要手动设置：
 如果希望手机也按 PAC 白名单分流（国外域名走代理、国内直连），而不是所有流量都交给电脑：
 
 1. 在控制台「参数设置」勾选 **允许局域网设备（手机/平板）使用 PAC 代理**（`lanPac`），保存后重启程序。
-   也可以在 `xpilot.json` 里设 `"lanPac": true`。开启后 6001 端口只对局域网开放 `/pac`，
+   开启后 6001 端口只对局域网开放 `/pac`，
    控制台页面与 API 仍只允许本机访问，不会把订阅/节点信息暴露给局域网。
 2. 重启后控制台「PAC 路由」页会显示局域网 PAC 地址（形如 `http://电脑局域网IP:6001/pac`），
    启动日志里也会打印；把它填到手机：
@@ -205,22 +205,21 @@ Firefox 默认不跟随系统 PAC，需要手动设置：
 要让其他设备使用 PAC：
 
 1. **局域网设备**：在控制台「参数设置」勾选「允许局域网设备（手机/平板）使用 PAC 代理」，
-   保存后重启程序（或配置文件 `lanPac: true`）。此时 6001 绑定 `0.0.0.0`，但只放行 `/pac`。
-2. **外网 / 服务器**：把 `webListen` 设为 `0.0.0.0` 并设置 `webToken`，重启程序生效。
+   保存后重启程序。此时 6001 绑定 `0.0.0.0`，但只放行 `/pac`。
+2. **外网 / 服务器**：在「参数设置」将「控制台监听地址」改为「允许外网访问」，保存并重启。6001 仅提供 PAC。
    支持环境变量覆盖（优先级更高）：
 
    ```bash
    XPILOT_WEB_LISTEN=0.0.0.0 XPILOT_WEB_TOKEN=你的令牌 ./xpilot
    ```
 
-   或修改 `config/xpilot.json`：`{ "webListen": "0.0.0.0", "webToken": "你的令牌" }`。
    **对外监听却没有令牌时，程序会自动生成一个**，不会让 PAC 服务裸奔。
 
 ## 访问令牌（仅 PAC）
 
-- `webToken` 非空时，`/pac` 请求必须带令牌（Cookie / `?token=` / `X-Access-Token` 三选一）。
+- 启用 PAC 鉴权时，`/pac` 请求必须带令牌（Cookie / `?token=` / `X-Access-Token` 三选一）。
 - 写进系统代理的 PAC 地址自动带 `?token=` 参数；浏览器取 PAC 脚本时不带 Cookie，只能靠 URL 参数。
-- 令牌在启动日志里（`访问令牌: xxxx`），也在 `config/xpilot.json` 的 `webToken` 字段。
+- 可在启动日志里查看令牌。桌面端「路由规则」页显示含令牌的 PAC 地址。
 - 令牌不对时 `/pac` 直接返回 403，不再跳转登录页（6001 已无页面可登录）。
 
 ## 安全提醒
@@ -250,7 +249,7 @@ Firefox 默认不跟随系统 PAC，需要手动设置：
 ② 协议过滤 ──────── 按 proto 匹配链接 scheme（默认只留 vless）
     │
     ▼
-③ 按 地址:端口 去重 ── 不同机场可能给同一台服务器的不同端口，去重省时间
+③ 按协议、地址和端口去重，保留同一地址的不同协议节点
     │
     ▼
 ④ TCP 连通测试 ──── 等价 telnet，1 秒超时，并发数由 workers 控制
@@ -349,7 +348,9 @@ function matchAny(host, list) {
 | `tools/pac_equiv.js` | **等价性验证**：把两版判定函数对 3.3 万个用例逐条比对 |
 | `tools/bench_pac_frame.js` | **渲染性能实测**：通过 Edge CDP 量 PAC 域名清单的渲染开销（需先按脚本头注释启动 Edge 调试端口） |
 
-更新域名列表的流程：
+添加单个域名时，在「PAC 规则」输入域名并点击「添加域名」。程序会检查格式和重复项，写入用户目录的 `html/pac`，并刷新系统 PAC。规则同时匹配子域名。
+
+批量更新内嵌域名列表的流程：
 
 ```powershell
 # 1. 用 gfwlist 转换工具生成原始版，存为 html/pac.src
@@ -440,7 +441,7 @@ go func() {
 | 运行中且节点变 | 热替换出站；失败则回退为「重启实例」 |
 | 热替换成功 | `verifyOutbound` 做一次出网检查，失败只在日志里告警（不回滚） |
 
-落地后会把当前节点的完整配置回写 `config/xpilot.json`（实为 `config/config.json`），
+落地后会把当前节点的完整配置回写 `config/config.json`，
 供下次开机自愈和粘性判断读取。
 
 ---
@@ -585,11 +586,10 @@ Linux 上没有 GNOME 桌面时（服务器 / SSH / 容器），系统代理那�
 
 ```
 %AppData%\xpilot\
-├── reports.db                选点报告数据库（SQLite）
+├── reports.db                用户参数和选点报告（SQLite）
 ├── config\
-│   ├── xpilot.json          用户参数（订阅地址、阈值等），控制台可编辑
 │   ├── config.json          当前节点的完整 xray 配置，每次落地时生成，供开机自愈使用
-│   └── current-node.txt     当前节点的原始 vless:// 分享链接（状态页二维码用）
+│   └── current-node.txt     当前节点的原始分享链接（状态页二维码用）
 ├── html\
 │   ├── manifest.webmanifest PWA 应用清单（每次启动由 exe 内嵌版本覆盖）
 │   ├── sw.js                Service Worker（每次启动由 exe 内嵌版本覆盖）
@@ -676,15 +676,15 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 
 ## 配置项
 
-配置文件：`%AppData%\xpilot\config\xpilot.json`
+参数保存到 `%AppData%\xpilot\reports.db` 的 `settings` 表。首次升级时自动导入旧版 `config/xpilot.json`，写入成功后删除旧文件。
 
 **数字字段受两级校验**：前端（即时提示 + HTML5 原生 `min`/`max`/`required`）
-与后端（`validateConfig`，防手改配置文件）。两处范围定义必须同步——
+与后端（`validateConfig`，校验接口输入）。两处范围定义必须同步——
 后端常量在 `service.go` 的 `cfgXxxMin/Max`，前端在 `frontend/src/pages/ConfigPage.vue` 的 `FIELDS`。
 
 | 键 | 含义 | 默认值 | 允许范围 | 说明 |
 |---|---|---|---|---|
-| `proto` | 协议过滤 | `"vless"` | 任意 scheme 名，空为不过滤 | 只保留该协议的节点链接 |
+| `proto` | 协议过滤 | `"vless"` | vless / all | 选择「全部」时不按协议过滤 |
 | `country` | 限定国家 | `"all"` | `all` / `us` / `jp` | `all`=全部；`us`/`jp` 在获取订阅节点后过滤：优先按节点名称中的国旗、国家名、城市名判断；名称判断不出时解析服务器域名为 IP 并查询本地 `geoip.dat` 归属国家；名称已明确标注其它国家的节点不会被 IP 误判。其余在 TCP 与 xray 实测前移除 |
 | `subscribeURLs` | 订阅地址 | `[]` | — | 每行一个，支持多订阅 |
 | `defaultNodeLink` | 默认节点链接 | `""` | — | 所有节点失败时的兜底节点 |
@@ -697,11 +697,9 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 | `latencyURL` | 延迟探测地址 | `https://github.com/robots.txt` | — | **决定按哪条线路排名**，见下方说明 |
 | `workers` | TCP 测试并发数 | `10` | 1 ~ 200 | ⚠️ 不允许为 0 |
 | `tcpTest` | 启用 TCP 连通测试 | `true` | — | 关闭后所有节点直接进入 xray 实测 |
-| `webListen` | 控制台监听地址 | `"127.0.0.1"` | 任意 IP / 主机名 | `0.0.0.0` = 允许外网访问，**改后需重启** |
-| `webToken` | 控制台访问令牌 | `""` | — | 非空时所有请求都要带令牌；对外监听时留空会自动生成 |
+| `webListen` | 控制台监听地址 | `"127.0.0.1"` | 仅本机 / 允许外网访问 | `0.0.0.0` = 允许外网访问，**改后需重启** |
 
-> `webListen` / `webToken` 也可以用环境变量 `XPILOT_WEB_LISTEN` / `XPILOT_WEB_TOKEN`
-> 覆盖，**优先级高于网页上的设置**。详见[远程访问控制台](#远程访问控制台)。
+> 环境变量 `XPILOT_WEB_LISTEN` 和 `XPILOT_WEB_TOKEN` 可覆盖 PAC 监听地址与令牌，仅对本次运行生效。
 
 ### 关于 `workers` 的硬约束
 
@@ -755,12 +753,13 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 | POST | `/api/config` | 保存参数。请求体是应用了部分更新的配置对象，保存前过 `validateConfig` |
 | POST | `/api/run` | 立即选点。已在运行中返回 `{"ok":false,"error":"选点正在进行中"}` |
 | POST | `/api/default-node` | 直接应用 `defaultNodeLink`，跳过选点（手动应急用） |
+| POST | `/api/pac-domain` | 将 `domain` 添加到 PAC 并刷新系统代理 |
 | POST | `/api/pac-refresh` | 重写注册表 PAC（带新随机串），让手改过的 PAC 立即生效 |
 | POST | `/api/open-regedit` | 启动注册表编辑器并定位到系统代理所在项 |
 | GET | `/api/access-log` | 访问日志文件末尾的解析结果，**最多 200 条**、新记录在前 |
 | GET | `/api/reports` | 选点报告摘要列表（最多 100 条，新记录在前） |
 | GET | `/api/report?id=` | 单份选点报告完整数据；不带 `id` 时取最新一份 |
-| GET | `/api/file?name=` | 读取配置文件内容。`name` 只接受白名单：`pac` / `xray` / `xpilot` |
+| GET | `/api/file?name=` | 读取配置文件内容。`name` 只接受白名单：`pac` / `xray` |
 | GET | `/manifest.webmanifest` | PWA 应用清单，`Content-Type: application/manifest+json` |
 | GET | `/sw.js` | Service Worker 脚本。`Cache-Control: no-cache`（每次回源校验，否则版本更新推不下去）、`Service-Worker-Allowed: /` |
 | GET | `/icons/*` | PWA 图标（PNG）。**只放行白名单里的 5 个文件名**（`icon-192` / `icon-512` / `icon-maskable-512` / `apple-touch-icon` / `favicon-32`），其余一律 404 —— 不能让这个路径变成第二个 `html/` 目录入口 |
@@ -863,7 +862,7 @@ http://127.0.0.1:6001/pac?eaf86e4dc923
 
 ## 控制台使用说明
 
-桌面窗口的控制台共八个页面（左侧菜单切换）：
+桌面窗口的控制台共七个页面（左侧菜单切换）：
 
 | 标签页 | 内容 |
 |---|---|
@@ -874,7 +873,6 @@ http://127.0.0.1:6001/pac?eaf86e4dc923
 | **访问日志** | `logs/xpilot-access.log` 末尾最多 **200** 条记录（上限在后端常量 `logMaxLines`，收到 `xpilot:access-log` 事件后刷新快照，支持按域名 / IP / 走向过滤）。有截断时统计行会显示「最近 200 条 · 更早记录未显示」，搜索也只在这 200 条内进行 |
 | **PAC 规则** | `html/pac` 里的**域名清单**（一行逗号分隔、自动折行）。只呈现 `proxyList` 的域名，注释与 `FindProxyForURL` / `matchAny` 函数体不显示；卡片右上角有搜索框，输入即过滤并高亮命中片段（前端内存筛选，无网络往返）。**单次最多渲染 200 条**，超出部分提示「继续输入缩小范围」，避免长文本重排导致的输入卡顿。文件结构不符时回退为原样显示全文并禁用搜索框 |
 | **xray 配置** | `config/config.json` 内容（JSON 自动格式化） |
-| **xpilot 参数** | `config/xpilot.json` 内容 |
 
 顶部栏按钮：
 
@@ -1121,8 +1119,7 @@ xpilot 是无控制台的后台程序。不加 `CREATE_NO_WINDOW`（`0x08000000`
 
 ### 功能限制
 
-- **只支持 vless 节点**。`buildXrayConfig` 明确拒绝其他协议：`暂只支持 vless 节点，当前协议: %s`。
-  订阅解析（`extractAddrPort`）支持 vmess/ss/ssr 的地址提取，但最终构建配置时会失败。
+- 选择「全部」会保留所有协议的订阅链接。实测和应用节点支持 VLESS、VMess、Trojan 和不带插件的 Shadowsocks 常见链接，无法构建的节点会在报告中标明原因。
 - **只支持 Windows**。依赖 `wininet.dll`、`HKCU` 注册表、`netstat` / `taskkill` / `reg`。
 - **代理端口对局域网开放，PAC 端口默认只监听本机**。主实例的 mixed 入站监听 `0.0.0.0:10808`，
   同网段设备可把它当代理用（见「局域网手机接入」）；`6001` 默认绑 `127.0.0.1`，

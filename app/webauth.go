@@ -195,8 +195,7 @@ code{background:#0f1217;border:1px solid #262b34;border-radius:4px;padding:1px 5
     <button type="submit">登录</button>
   </form>
   <p class="tip">
-    令牌在服务器日志里；也可以在数据目录的 <code>config/xpilot.json</code> 里看
-    <code>webToken</code> 字段。
+    请查看 PAC 服务启动日志中的访问令牌。
   </p>
 </div>
 </body>
@@ -250,7 +249,7 @@ func applyWebOverrides(cfg *appConfig, getenv func(string) string) {
 	// 也不能让人以为"开了但没锁"。
 	if !isLoopbackHost(cfg.WebListen) && cfg.WebToken == "" {
 		cfg.WebToken = randHex(32)
-		fmt.Println("控制台对外监听但未设置访问令牌，已自动生成一个（见下方日志）")
+		fmt.Println("PAC 对外监听但未设置访问令牌，已自动生成一个（见下方日志）")
 	}
 }
 

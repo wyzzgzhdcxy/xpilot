@@ -6,15 +6,20 @@
       <span id="pacCount" class="pachit">{{ countText }}</span>
       <input v-model="search" class="pacsearch" type="text" :disabled="domains === null" :placeholder="domains === null ? '当前 PAC 结构不支持搜索' : '搜索域名…'" autocomplete="off" />
     </div>
+    <form v-if="domains !== null" class="pac-add" @submit.prevent="addDomain">
+      <input v-model.trim="domain" aria-label="新域名" placeholder="例如 example.com" autocomplete="off" required :disabled="adding" />
+      <button :disabled="adding || loading || !domain">{{ adding ? '添加中…' : '添加域名' }}</button>
+      <span role="status" :class="{ error: addError }">{{ message || '输入域名即可匹配该域名及其子域名' }}</span>
+    </form>
     <pre v-if="domains === null" class="pacsrc">{{ loading ? '加载中…' : (error || raw) }}</pre>
     <div v-else class="domlist" v-html="rendered"></div>
-    <p class="note">修改后点标题栏“刷新 PAC”强制浏览器重新拉取。</p>
+    <p class="note">添加后自动刷新 PAC。手动编辑文件后，可点击顶部的“刷新 PAC”。</p>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { state, loadFile } from '../store'
+import { state, loadFile, post, refresh } from '../store'
 import { esc } from '../format'
 
 const PAC_RENDER_LIMIT = 200
@@ -25,6 +30,31 @@ const search = ref('')
 const loading = ref(true)
 const error = ref('')
 
+const domain = ref('')
+const adding = ref(false)
+const message = ref('')
+const addError = ref(false)
+
+async function addDomain() {
+  if (!domain.value || adding.value) return
+  adding.value = true
+  message.value = ''
+  try {
+    const r = await post('/api/pac-domain', { domain: domain.value })
+    if (!r.ok) throw new Error(r.error || '添加失败')
+    domain.value = ''
+    search.value = ''
+    message.value = '已添加 ' + r.domain + '，PAC 已刷新'
+    addError.value = false
+    await Promise.all([load(), refresh()])
+  } catch (e) {
+    message.value = e.message
+    addError.value = true
+  } finally {
+    adding.value = false
+  }
+}
+
 onMounted(load)
 // 标题栏「刷新 PAC」成功后重新读取 PAC 页面（等价于原控制台在 PAC 页时的 loadFile('pac')）。
 watch(() => state.pacVersion, load)
@@ -33,7 +63,7 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const r = await loadFile('pac')
+    const r = await loadFile('pac', 'domains')
     if (!r.ok) {
       error.value = r.error || '读取失败'
       raw.value = ''
@@ -42,27 +72,13 @@ async function load() {
     }
     path.value = r.path || ''
     raw.value = r.content || ''
-    domains.value = extractPacDomains(raw.value)
+    domains.value = r.domains ?? null
   } catch (e) {
     error.value = '读取失败：' + e.message
     domains.value = null
   } finally {
     loading.value = false
   }
-}
-
-function extractPacDomains(text) {
-  const lines = String(text || '').split(/\r?\n/)
-  const start = lines.findIndex(l => /^\s*var\s+proxyList\s*=/.test(l))
-  if (start < 0) return null
-  const out = []
-  for (let i = start + 1; i < lines.length; i++) {
-    const line = lines[i]
-    if (/^\s*\]/.test(line)) break
-    const m = line.match(/^\s*"([^"]*)"\s*,?\s*$/)
-    if (m) out.push(m[1])
-  }
-  return out
 }
 
 const countText = computed(() => {

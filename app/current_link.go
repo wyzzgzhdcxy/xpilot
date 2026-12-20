@@ -2,7 +2,7 @@ package app
 
 // 当前运行节点的分享链接持久化。
 //
-// 选点成功后把原始 vless:// 分享链接保存到 config/current-node.txt，
+// 选点成功后把原始分享链接保存到 config/current-node.txt，
 // 状态页用它生成二维码供手机 v2rayNG 扫码导入。
 // 老版本升级上来的用户没有这个文件，此时尝试从 config.json 反解出等价的
 // vless 分享链接（覆盖 buildXrayConfig 会写入的字段）。
@@ -24,7 +24,7 @@ const currentNodeFile = "current-node.txt"
 func readCurrentNodeLink(cfgDir string) string {
 	if data, err := os.ReadFile(filepath.Join(cfgDir, currentNodeFile)); err == nil {
 		link := strings.TrimSpace(string(data))
-		if strings.HasPrefix(strings.ToLower(link), "vless://") {
+		if _, err := parseNodeURL(link); err == nil {
 			return sanitizeNodeLink(link)
 		}
 	}

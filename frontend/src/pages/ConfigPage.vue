@@ -4,15 +4,16 @@
       <h2>参数</h2>
       <span class="panel-meta">默认值见字段下方，保存后下一次选点生效</span>
     </div>
-    <form id="cfgForm" @submit.prevent="save" @input="dirty = true">
+    <p v-if="state.configError" role="alert">{{ state.configError }}</p>
+    <form v-else-if="state.loaded" id="cfgForm" @submit.prevent="save" @input="dirty = true">
       <div v-for="fd in FIELDS" :key="fd.k" class="fld" :class="{ fw: fd.fw }">
-        <label>{{ fd.l }}</label>
-        <textarea v-if="fd.t === 'textarea'" v-model="form[fd.k]" rows="3"></textarea>
-        <input v-else-if="fd.t === 'checkbox'" v-model="form[fd.k]" type="checkbox" />
-        <select v-else-if="fd.t === 'select'" v-model="form[fd.k]">
+        <label :for="fd.k">{{ fd.l }}</label>
+        <textarea v-if="fd.t === 'textarea'" :id="fd.k" v-model="form[fd.k]" rows="3"></textarea>
+        <input v-else-if="fd.t === 'checkbox'" :id="fd.k" v-model="form[fd.k]" type="checkbox" />
+        <select v-else-if="fd.t === 'select'" :id="fd.k" v-model="form[fd.k]">
           <option v-for="opt in fd.options" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
         </select>
-        <input v-else v-model="form[fd.k]" type="text" />
+        <input v-else :id="fd.k" v-model="form[fd.k]" type="text" />
         <div class="def">默认：{{ defaultFor(fd) }}{{ rangeText(fd) }}</div>
       </div>
       <div class="fld fw">
@@ -29,7 +30,13 @@ import { state, saveConfig, refresh } from '../store'
 import { defaultText } from '../format'
 
 const FIELDS = [
-  { k: 'proto', l: '协议过滤' },
+  {
+    k: 'proto', l: '协议过滤', t: 'select',
+    options: [
+      { value: 'vless', label: 'vless' },
+      { value: 'all', label: '全部' },
+    ],
+  },
   {
     k: 'country',
     l: '限定国家',
@@ -57,8 +64,13 @@ const FIELDS = [
   { k: 'serverURL', l: '下载测速地址（默认 GitHub）', fw: 1 },
   { k: 'latencyURL', l: '延迟探测地址（默认 GitHub）', fw: 1 },
   { k: 'lanPac', l: '允许局域网设备（手机/平板）使用 PAC 代理（仅开放 /pac，控制台仍限本机；改后需重启程序）', t: 'checkbox' },
-  { k: 'webListen', l: '控制台监听地址（127.0.0.1=仅本机；0.0.0.0=允许外网访问，改后需重启程序）', fw: 1 },
-  { k: 'webToken', l: '控制台访问令牌（对外访问时必填；留空=不校验）', fw: 1 },
+  {
+    k: 'webListen', l: '控制台监听地址（仅影响 PAC 服务，重启后生效）', t: 'select',
+    options: [
+      { value: '127.0.0.1', label: '仅本机' },
+      { value: '0.0.0.0', label: '允许外网访问' },
+    ],
+  },
 ]
 
 const form = reactive({})
@@ -68,8 +80,8 @@ const saving = ref(false)
 const dirty = ref(false)
 
 function defaultFor(fd) {
-  if (fd.k === 'country') {
-    const v = state.defaults.country || 'all'
+  if (fd.t === 'select') {
+    const v = state.defaults[fd.k] || ''
     const opt = (fd.options || []).find(o => o.value === v)
     return opt ? opt.label : v
   }
@@ -89,7 +101,7 @@ function fill() {
   const cfg = state.cfg || {}
   for (const fd of FIELDS) {
     let v = cfg[fd.k]
-    if (fd.k === 'country' && !v) v = 'all'
+    if (fd.t === 'select' && !v) v = fd.options[0].value
     if (fd.k === 'probeMinSpeedMbps') v = (cfg.probeMinSpeedBps || 0) / (1024 * 1024)
     if (fd.t === 'checkbox') form[fd.k] = !!v
     else if (Array.isArray(v)) form[fd.k] = v.join('\n')
@@ -120,7 +132,7 @@ async function save() {
     alert(msg.value)
     return
   }
-  const body = JSON.parse(JSON.stringify(state.cfg || {}))
+  const body = {}
   for (const fd of FIELDS) {
     const v = form[fd.k]
     if (fd.t === 'checkbox') body[fd.k] = !!v
@@ -141,7 +153,7 @@ async function save() {
   try {
     const r = await saveConfig(body)
     if (r.ok) {
-      msg.value = '保存成功，参数将在下一次选点生效'
+      msg.value = '保存成功，选点参数下次选点生效，监听与共享设置重启后生效'
       alert(msg.value)
       dirty.value = false
       await refresh()

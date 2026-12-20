@@ -15,9 +15,7 @@ import (
 )
 
 // 随 exe 分发并释放到用户数据目录 html/ 的用户文件（仅在缺失时写出，绝不覆盖用户修改）。
-// config.json / xpilot.json / reports.db 是运行期生成的状态文件，不内嵌：
-// xpilot.json 缺失时由 loadConfig 用默认参数创建，config.json 由选点成功后生成，
-// reports.db 由选点流程写入报告数据。
+// config.json 和 reports.db 由运行时生成，分别保存节点配置及用户参数、选点报告。
 // html/icon-512.png 仅在内存中供桌面托盘图标使用，不在此释放清单中。
 type embeddedFile struct {
 	name string // 项目 html/ 下的文件名

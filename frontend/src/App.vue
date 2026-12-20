@@ -1,14 +1,6 @@
 <template>
   <div class="app-shell">
     <header class="topbar">
-      <div class="brand">
-        <div class="brand-mark">xp</div>
-        <div class="brand-text">
-          <b>xpilot</b>
-          <span>代理管家</span>
-        </div>
-        <span class="ptag">端口 10808</span>
-      </div>
       <div class="links">
         <button class="hbtn" title="刷新 PAC 规则" @click="act('/api/pac-refresh')">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13 2.5v3h-3"/></svg>
@@ -19,6 +11,7 @@
           <span>注册表</span>
         </button>
       </div>
+      <span class="ptag">端口 10808</span>
     </header>
 
     <div class="layout">
@@ -70,7 +63,6 @@ const ICON = {
   log: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.4" cy="4" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="8" r=".7" fill="currentColor" stroke="none"/><circle cx="2.4" cy="12" r=".7" fill="currentColor" stroke="none"/></svg>',
   pac: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2.4 2.4 2.4 9.6 0 12M8 2c-2.4 2.4-2.4 9.6 0 12"/></svg>',
   xray: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5.5L12.5 5v8.5H4z"/><path d="M9.5 2.5V5h3"/></svg>',
-  xpilot: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 2.5c-1.3 0-1.7.7-1.7 1.7v2c0 .9-.5 1.5-1.3 1.8.8.3 1.3.9 1.3 1.8v2c0 1 .4 1.7 1.7 1.7"/><path d="M10.5 2.5c1.3 0 1.7.7 1.7 1.7v2c0 .9.5 1.5 1.3 1.8-.8.3-1.3.9-1.3 1.8v2c0 1-.4 1.7-1.7 1.7"/></svg>',
   report: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13V8M6.5 13V3M10 13V6M13 13v-3"/></svg>',
 }
 
@@ -89,15 +81,6 @@ const pages = [
     component: FilePage,
     icon: ICON.xray,
     props: { file: 'xray', title: 'xray 运行配置（config.json）', note: '由 xpilot 在每次选点落地时自动生成，对应当前节点的启动配置。' },
-  },
-  {
-    key: 'xpilot',
-    tab: 'tab-xpilot',
-    title: 'xpilot 参数',
-    sub: '配置文件内容',
-    component: FilePage,
-    icon: ICON.xpilot,
-    props: { file: 'xpilot', title: 'xpilot 参数（xpilot.json）', note: '即“参数设置”页保存的内容，改参数请在参数页操作。' },
   },
 ]
 

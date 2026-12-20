@@ -1,9 +1,7 @@
 package app
 
 // 常驻服务：桌面控制台 + PAC HTTP 服务 + 定时选点 + 自愈，全部在一个进程里。
-// 内嵌 xray-core 库（不再依赖 xray.exe），exe 是单文件；参数持久化在用户数据目录的
-// config/xpilot.json，网页上可查看与修改；选点报告写入用户数据目录的 SQLite 数据库，
-// 由桌面控制台的「选点报告」页面展示。
+// 用户参数和选点报告共用数据目录中的 reports.db。
 
 import (
 	"encoding/json"
@@ -49,16 +47,14 @@ type appConfig struct {
 	ProbeMinSpeedBps   float64 `json:"probeMinSpeedBps"`   // 全检最低下载速度（B/s），默认 5*1024*1024
 	// WebListen 是 Web 控制台的监听地址：
 	//   127.0.0.1（默认）只允许本机访问；0.0.0.0 表示允许外网访问。
-	//   改成对外监听后必须有 WebToken，否则控制台上的接口全是裸奔的。
+	//   对外监听时自动为 PAC 服务设置令牌。
 	//   也可以用环境变量 XPILOT_WEB_LISTEN 覆盖（优先级更高）。
 	WebListen string `json:"webListen"`
 	// LanPAC 开启后，6001 端口的 /pac 对局域网开放（手机/平板取 PAC 用），
 	// 控制台本身仍只有本机能访问；PAC 里的代理地址会按请求所用的主机名自动
 	// 改写成局域网 IP:10808。改后需重启程序生效。
-	LanPAC bool `json:"lanPac"`
-	// WebToken 是控制台的访问令牌。非空时所有请求都要带令牌，
-	// 也可以用环境变量 XPILOT_WEB_TOKEN 覆盖（优先级更高）。
-	WebToken string `json:"webToken"`
+	LanPAC   bool   `json:"lanPac"`
+	WebToken string `json:"-"` // 仅用于 PAC 鉴权，不通过参数表单读写。
 }
 
 // 主/从端口写死不允许修改：PAC 文件内容与此对应，改动会导致代理脱节。
@@ -92,7 +88,7 @@ func defaultConfig() appConfig {
 	}
 }
 
-// ---------- 配置存储（xpilot.json） ----------
+// ---------- 参数校验 ----------
 
 // 参数的合法范围（唯一权威来源）。前端 frontend/src/pages/ConfigPage.vue 的 FIELDS 里有一份等价定义，
 // 两边改动时必须同步——前端负责即时提示，这里负责最终把关。
@@ -128,46 +124,16 @@ func validateConfig(c appConfig) string {
 			return fmt.Sprintf("%s不合法：%d 超出允许范围 %d ~ %d", r.name, r.val, r.min, r.max)
 		}
 	}
+	if c.Proto != "vless" && c.Proto != "all" {
+		return "协议过滤只支持 vless 或全部"
+	}
+	if c.WebListen != "127.0.0.1" && c.WebListen != "0.0.0.0" {
+		return "监听地址只支持仅本机或允许外网访问"
+	}
 	if !validCountryFilter(c.Country) {
 		return fmt.Sprintf("节点国家筛选不合法：%q（只支持 all / us / jp）", c.Country)
 	}
 	return ""
-}
-
-// loadConfig 读取 config/xpilot.json；缺失的字段用默认值补齐（文件里出现的键覆盖默认值），
-// 读取后总会回写一次，保证该文件一定存在。
-// 注意：这里不调用 validateConfig 拦启动——配置文件被改坏时，宁可带着可疑参数跑起来
-// 让用户能在网页上看到并改回，也不要因为一个参数不合法就拒绝启动（那样用户只能手改文件）。
-// 非法值会在下一次保存时被后端拒绝，控制台的"参数设置"页也会显示出实际值。
-func loadConfig(dir string) appConfig {
-	cfg := defaultConfig()
-	data, err := os.ReadFile(filepath.Join(dir, "xpilot.json"))
-	if err == nil && json.Unmarshal(data, &cfg) != nil {
-		fmt.Println("xpilot.json 解析失败，使用默认配置")
-		cfg = defaultConfig()
-	}
-	cfg.Country = normalizeCountry(cfg.Country)
-	if !validCountryFilter(cfg.Country) {
-		cfg.Country = CountryAll
-	}
-	// 环境变量覆盖 + "对外监听必须带令牌"的兜底。
-	// 环境变量优先级高于网页上的设置：两者同时存在时以环境变量为准，
-	// 部署到服务器时 systemd 里写两行就能生效，不用先手改配置文件。
-	applyWebOverrides(&cfg, os.Getenv)
-
-	// 回写一次，保证 xpilot.json 一定存在
-	if err := cfg.save(dir); err != nil {
-		fmt.Printf("保存 xpilot.json 失败: %v\n", err)
-	}
-	return cfg
-}
-
-func (c appConfig) save(dir string) error {
-	data, err := json.MarshalIndent(c, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, "xpilot.json"), data, 0o644)
 }
 
 type runInfo struct {
@@ -213,6 +179,8 @@ const HistoryLimit = 30
 type Service struct {
 	mu      sync.Mutex
 	cfg     appConfig
+	pacCfg  appConfig  // 启动时生效的监听配置，环境变量不回写用户参数。
+	pacMu   sync.Mutex // 串行化 PAC 文件更新和系统刷新。
 	running bool
 	lastRun runInfo
 	// history 是追加式选点历史，最新在后。
@@ -231,7 +199,7 @@ type Service struct {
 	currentLink string
 	// countryMatcher 负责国家筛选：名称判断 + DNS 解析 + 本地 geoip.dat 查询。
 	countryMatcher *countryMatcher
-	// reportStore 是选点报告的 SQLite 存储；初始化失败时为 nil（选点仍可正常进行，只是不落报告）。
+	// reportStore 是选点报告和参数共用的 SQLite 存储，初始化失败时为 nil。
 	reportStore *ReportStore
 
 	// shutdownOnce 保证「清 PAC + 停 xray」只执行一次：
@@ -321,12 +289,27 @@ func NewService(baseDir string) *Service {
 	os.MkdirAll(s.LogDir, 0o755)
 	os.MkdirAll(s.cfgDir, 0o755)
 	s.pacURL = readPacURL()
-	s.cfg = loadConfig(s.cfgDir)
+	s.cfg = defaultConfig()
 	s.currentLink = readCurrentNodeLink(s.cfgDir)
-	if store, err := OpenReportStore(filepath.Join(baseDir, "reports.db")); err == nil {
-		s.reportStore = store
+	store, err := OpenReportStore(filepath.Join(baseDir, "reports.db"))
+	if err != nil {
+		fmt.Printf("初始化数据库失败: %v\n", err)
 	} else {
-		fmt.Printf("初始化选点报告数据库失败: %v\n", err)
+		s.reportStore = store
+		if cfg, err := store.initConfig(s.cfgDir); err != nil {
+			fmt.Printf("读取参数失败，使用默认值: %v\n", err)
+		} else {
+			s.cfg = cfg
+		}
+	}
+	s.pacCfg = s.cfg
+	applyWebOverrides(&s.pacCfg, os.Getenv)
+	if store != nil && s.cfg.WebToken == "" && s.pacCfg.WebToken != "" && strings.TrimSpace(os.Getenv(envWebToken)) == "" {
+		// 自动生成的 PAC 令牌跨重启保持有效，环境变量提供的令牌只在内存中使用。
+		s.cfg.WebToken = s.pacCfg.WebToken
+		if err := store.savePACToken(s.cfg.WebToken); err != nil {
+			fmt.Printf("保存 PAC 令牌失败: %v\n", err)
+		}
 	}
 	if err := os.MkdirAll(s.htmlDir, 0o755); err != nil {
 		fmt.Printf("创建 html 目录失败: %v\n", err)
@@ -411,14 +394,21 @@ func (s *Service) StartMainFromConfig() error {
 	return nil
 }
 
-// EnsurePAC 启动自检：AutoDetect 保持关闭；把 PAC 指向主端口并刷新随机串
-// （被其他软件删掉时恢复，手改过的 PAC 规则也随之生效）。只在启动时做一次。
+// EnsurePAC 在启动时设置系统 PAC。
 func (s *Service) EnsurePAC() {
 	disableAutoDetect()
-	s.pacURL = setRegistryPAC(DefaultPacMain, s.cfg.WebToken)
+	s.refreshPAC()
 }
 
-// ---------- PAC 文件 ----------
+func (s *Service) refreshPAC() string {
+	s.pacMu.Lock()
+	defer s.pacMu.Unlock()
+	u := setRegistryPAC(DefaultPacMain, s.pacCfg.WebToken)
+	s.mu.Lock()
+	s.pacURL = u
+	s.mu.Unlock()
+	return u
+}
 
 // ---------- PAC 文件与注册表 ----------
 
@@ -489,12 +479,12 @@ func pacRequestHost(r *http.Request) string {
 // lanPacURLs 返回局域网内手机/平板可用的 PAC 地址列表；未开启局域网 PAC
 // 且控制台只监听回环时返回空。Token 非空时把令牌带在 URL 里（PAC 取脚本不带 Cookie）。
 func (s *Service) lanPacURLs() []string {
-	if isLoopbackHost(s.cfg.WebListen) && !s.cfg.LanPAC {
+	if isLoopbackHost(s.pacCfg.WebListen) && !s.pacCfg.LanPAC {
 		return nil
 	}
 	q := ""
-	if s.cfg.WebToken != "" {
-		q = "?token=" + url.QueryEscape(s.cfg.WebToken)
+	if s.pacCfg.WebToken != "" {
+		q = "?token=" + url.QueryEscape(s.pacCfg.WebToken)
 	}
 	var urls []string
 	for _, ip := range localIPs() {
@@ -549,6 +539,7 @@ func (s *Service) newMux() *http.ServeMux {
 	mux.HandleFunc("/api/select-with-check", s.handleSelectWithCheck)
 	mux.HandleFunc("/api/default-node", s.handleDefaultNode)
 	mux.HandleFunc("/api/pac-refresh", s.handlePacRefresh)
+	mux.HandleFunc("POST /api/pac-domain", s.handleAddPACDomain)
 	mux.HandleFunc("/api/open-regedit", s.handleOpenRegedit)
 	mux.HandleFunc("/api/access-log", s.handleAccessLog) // 访问日志快照（前端短轮询）
 	mux.HandleFunc("/api/reports", s.handleReports)      // 选点报告列表（摘要）
@@ -581,10 +572,10 @@ func loopbackOnly(next http.Handler) http.Handler {
 func (s *Service) Listen() {
 	mux := s.pacMux()
 
-	listen := s.cfg.WebListen
+	listen := s.pacCfg.WebListen
 	// 局域网 PAC 共享模式：控制台仍只监听回环的语义，但 socket 必须绑 0.0.0.0，
 	// 否则手机连不上 6001；用 lanPACOnly 中间件保证只有 /pac 对局域网开放。
-	lanShare := s.cfg.LanPAC && isLoopbackHost(listen)
+	lanShare := s.pacCfg.LanPAC && isLoopbackHost(listen)
 	bindHost := listen
 	if lanShare {
 		bindHost = "0.0.0.0"
@@ -602,8 +593,8 @@ func (s *Service) Listen() {
 	} else if isLoopbackHost(listen) {
 		h = loopbackOnly(h)
 	}
-	if s.cfg.WebToken != "" {
-		h = requireToken(s.cfg.WebToken, h)
+	if s.pacCfg.WebToken != "" {
+		h = requireToken(s.pacCfg.WebToken, h)
 	}
 
 	localAddr := addr
@@ -611,8 +602,8 @@ func (s *Service) Listen() {
 		localAddr = webListenAddr("127.0.0.1")
 	}
 	fmt.Printf("PAC 服务: http://%s/pac ｜ 系统 PAC: %s\n", localAddr, DefaultPacMain)
-	if s.cfg.WebToken != "" {
-		fmt.Printf("访问令牌: %s\n", s.cfg.WebToken)
+	if s.pacCfg.WebToken != "" {
+		fmt.Printf("访问令牌: %s\n", s.pacCfg.WebToken)
 	}
 	if lanShare {
 		fmt.Printf("局域网 PAC 已开启（6001 只对局域网开放 /pac）\n")
@@ -634,11 +625,11 @@ func (s *Service) Listen() {
 	} else {
 		// 默认只监听本机回环，局域网设备访问不到 PAC。
 		fmt.Printf("  ↑ 只监听本机回环，局域网设备访问不到（不是故障，是默认的安全设置）\n")
-		fmt.Printf("  要让手机用 PAC，在控制台开启「允许局域网设备使用 PAC」后重启（或配置文件 lanPac 设为 true）\n")
+		fmt.Printf("  要让手机用 PAC，在控制台开启「允许局域网设备使用 PAC」后重启\n")
 		fmt.Printf("  要让外网设备使用 PAC，改成对外监听后重启进程即可：\n")
 		fmt.Printf("    1) 环境变量（推荐，systemd 里写这两行就行）：\n")
 		fmt.Printf("         %s=0.0.0.0 %s=你的令牌\n", envWebListen, envWebToken)
-		fmt.Printf("    2) 或改配置文件 %s：webListen 改成 0.0.0.0、webToken 填个令牌\n", filepath.Join(s.cfgDir, "xpilot.json"))
+		fmt.Println("    2) 在参数设置中将控制台监听地址改为「允许外网访问」")
 		fmt.Printf("  改完记得：① 云服务器安全组/防火墙放行 %d 端口 ② 重启进程\n", DefaultWebPort)
 	}
 
@@ -660,6 +651,14 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		s.mu.Lock()
+		var configError string
+		if s.reportStore == nil {
+			configError = "参数数据库不可用"
+		} else if stored, err := s.reportStore.readConfig(); err != nil {
+			configError = "读取参数失败：" + err.Error()
+		} else {
+			s.cfg = stored
+		}
 		cfg, last, running, stage, pacURL, currentLink := s.cfg, s.lastRun, s.running, s.stage, s.pacURL, s.currentLink
 		// 深拷贝一份：锁外 json.Encode 会遍历这个切片，
 		// 若与并发 appendHistory 撞上，可能读到正在被改写的底层数组。
@@ -672,6 +671,7 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]interface{}{
 			"cfg":          cfg,
+			"configError":  configError,
 			"defaults":     defaultConfig(),
 			"running":      running,
 			"stage":        stage,
@@ -686,40 +686,47 @@ func (s *Service) handleConfig(w http.ResponseWriter, r *http.Request) {
 			"currentAddr":  currentNodeAddr(s.cfgDir),
 		})
 	case http.MethodPost:
-		s.mu.Lock()
-		cfg := s.cfg
-		s.mu.Unlock()
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
-			writeJSON(w, map[string]interface{}{"ok": false, "error": "参数格式错误: " + err.Error()})
+		var patch json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "参数格式错误"})
 			return
 		}
-		// 第二道校验（兜底）：前端已有范围校验，这里防的是直接手改 xpilot.json。
-		// Workers=0 会让 testAndFilter 的 make(chan struct{}, 0) 永久阻塞（选点死锁），
-		// 负数则直接 panic；超时类参数为 0 会让所有节点瞬间失败。
-		if bad := validateConfig(cfg); bad != "" {
-			writeJSON(w, map[string]interface{}{"ok": false, "error": bad})
+		if err := s.updateConfig(patch); err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		s.mu.Lock()
-		s.cfg = cfg
-		s.mu.Unlock()
-		if err := cfg.save(s.cfgDir); err != nil {
-			writeJSON(w, map[string]interface{}{"ok": false, "error": err.Error()})
-			return
-		}
-		writeJSON(w, map[string]interface{}{"ok": true})
+		writeJSON(w, map[string]any{"ok": true})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Service) updateConfig(patch json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reportStore == nil {
+		return fmt.Errorf("参数数据库不可用")
+	}
+	cfg, err := s.reportStore.readConfig()
+	if err != nil {
+		return fmt.Errorf("读取参数失败: %w", err)
+	}
+	if err := json.Unmarshal(patch, &cfg); err != nil {
+		return fmt.Errorf("参数格式错误: %w", err)
+	}
+	if err := s.reportStore.saveConfig(cfg); err != nil {
+		return err
+	}
+	s.cfg = cfg
+	return nil
 }
 
 // handleFileView 返回数据目录下指定文件的文本内容，供控制台"配置文件"页展示。
 // name 只接受白名单，防止任意路径读取。
 func (s *Service) handleFileView(w http.ResponseWriter, r *http.Request) {
 	files := map[string]string{
-		"pac":    filepath.Join(s.htmlDir, "pac"),
-		"xray":   filepath.Join(s.cfgDir, "config.json"),
-		"xpilot": filepath.Join(s.cfgDir, "xpilot.json"),
+		"pac":  filepath.Join(s.htmlDir, "pac"),
+		"xray": filepath.Join(s.cfgDir, "config.json"),
 	}
 	path, ok := files[r.URL.Query().Get("name")]
 	if !ok {
@@ -730,6 +737,12 @@ func (s *Service) handleFileView(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": "读取失败（文件可能尚未生成）: " + path})
 		return
+	}
+	if r.URL.Query().Get("name") == "pac" && r.URL.Query().Get("format") == "domains" {
+		if list, _ := parsePACList(data); list != nil {
+			writeJSON(w, map[string]any{"ok": true, "domains": list, "path": path})
+			return
+		}
 	}
 	writeJSON(w, map[string]interface{}{"ok": true, "content": string(data), "path": path})
 }
@@ -869,13 +882,12 @@ func (s *Service) handleSelectWithCheck(w http.ResponseWriter, r *http.Request) 
 
 func (s *Service) handleDefaultNode(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	running := s.running
+	running, cfg := s.running, s.cfg
 	s.mu.Unlock()
 	if running {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": "选点正在进行中"})
 		return
 	}
-	cfg := s.cfg
 	if cfg.DefaultNodeLink == "" {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": "未配置默认节点，请在参数中填写 defaultNodeLink"})
 		return
@@ -942,8 +954,7 @@ func (s *Service) handleDefaultNode(w http.ResponseWriter, r *http.Request) {
 
 // handlePacRefresh 重写注册表 PAC（带新随机串），让手动修改过的 PAC 规则立即生效。
 func (s *Service) handlePacRefresh(w http.ResponseWriter, r *http.Request) {
-	s.pacURL = setRegistryPAC(DefaultPacMain, s.cfg.WebToken)
-	writeJSON(w, map[string]interface{}{"ok": true})
+	writeJSON(w, map[string]any{"ok": true, "url": s.refreshPAC()})
 }
 
 // ---------- 访问日志 SSE ----------
@@ -1295,7 +1306,8 @@ func (s *Service) selectBest(cfg appConfig) (winner string, m *metrics, err erro
 	for _, link := range allLinks {
 		key := ""
 		if h, p, ok := extractAddrPort(link); ok {
-			key = strings.ToLower(strings.TrimSpace(h)) + ":" + p
+			scheme, _, _ := strings.Cut(link, "://")
+			key = strings.ToLower(scheme + "://" + net.JoinHostPort(strings.TrimSpace(h), p))
 		} else {
 			unparsed++
 		}
@@ -1413,7 +1425,7 @@ func (s *Service) Loops() {
 // 实例保持不动，旧出站延迟关闭让在途连接排空，浏览器零感知）；主实例未运行 →
 // 直接以该节点启动主实例。落地后回写 config.json 供开机自愈与粘性判断使用。
 func (s *Service) applyWinner(w nodeResult, curAddr string) {
-	sameNode := curAddr != "" && strings.EqualFold(w.addr, curAddr)
+	sameNode := curAddr != "" && strings.EqualFold(w.addr, curAddr) && s.currentNodeLink() == w.link
 
 	if !s.mainAlive() {
 		fmt.Println("主实例未在运行，直接启动")
@@ -1424,13 +1436,6 @@ func (s *Service) applyWinner(w nodeResult, curAddr string) {
 	} else {
 		if sameNode {
 			fmt.Println("最优节点与当前一致，无需切换")
-			// 旧版本升级上来可能还没有 current-node.txt：从当前 config.json 反解一份，
-			// 保证状态页能立刻显示二维码。已有链接时保持不动（同一地址也可能换了凭据）。
-			if s.currentNodeLink() == "" {
-				if link := nodeLinkFromConfig(s.cfgDir); link != "" {
-					s.setCurrentLink(link)
-				}
-			}
 			return
 		}
 		if err := s.swapMainOutbound(w.link); err != nil {
@@ -1493,8 +1498,10 @@ func (s *Service) fallbackDefaultNode() {
 		return
 	}
 	fmt.Println("选点失败且主实例未运行，自动回退到内置默认节点")
+	s.mu.Lock()
 	w := nodeResult{link: s.cfg.DefaultNodeLink, name: "my_xray"}
-	if h, p, ok := extractAddrPort(s.cfg.DefaultNodeLink); ok {
+	s.mu.Unlock()
+	if h, p, ok := extractAddrPort(w.link); ok {
 		w.addr = net.JoinHostPort(h, p)
 	}
 	s.applyWinner(w, currentNodeAddr(s.cfgDir))

@@ -11,6 +11,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -146,16 +147,9 @@ func extractAddrPort(link string) (host, port string, ok bool) {
 	lower := strings.ToLower(link)
 
 	switch {
-	case strings.HasPrefix(lower, "vmess://"):
-		payload := cutAt(link[len("vmess://"):], '#')
-		if b, dec := b64Decode(payload); dec {
-			var m struct {
-				Add  string      `json:"add"`
-				Port interface{} `json:"port"`
-			}
-			if json.Unmarshal(b, &m) == nil && m.Add != "" && m.Port != nil {
-				return m.Add, fmt.Sprintf("%v", m.Port), true
-			}
+	case strings.HasPrefix(lower, "vmess://"), strings.HasPrefix(lower, "ss://"):
+		if u, err := parseNodeURL(link); err == nil {
+			return u.Hostname(), u.Port(), true
 		}
 		return "", "", false
 
@@ -165,24 +159,6 @@ func extractAddrPort(link string) (host, port string, ok bool) {
 			parts := strings.Split(string(b), ":")
 			if len(parts) >= 2 {
 				return parts[0], parts[1], true
-			}
-		}
-		return "", "", false
-
-	case strings.HasPrefix(lower, "ss://"):
-		rest := cutAt(link[len("ss://"):], '#')
-		// SIP002: base64(method:password)@host:port
-		if i := strings.LastIndex(rest, "@"); i >= 0 {
-			if h, p, err := net.SplitHostPort(rest[i+1:]); err == nil {
-				return h, p, true
-			}
-		}
-		// 旧格式: base64(method:password@host:port)
-		if b, dec := b64Decode(rest); dec {
-			if i := strings.LastIndex(string(b), "@"); i >= 0 {
-				if h, p, err := net.SplitHostPort(string(b)[i+1:]); err == nil {
-					return h, p, true
-				}
 			}
 		}
 		return "", "", false
@@ -287,9 +263,9 @@ func isInvalidHost(h string) bool {
 	return false
 }
 
-// matchProto 判断节点链接是否属于指定协议（proto 为空表示不过滤）。
+// matchProto 判断节点链接是否属于指定协议（all 和旧版空值表示不过滤）。
 func matchProto(link, proto string) bool {
-	if proto == "" {
+	if proto == "" || proto == "all" {
 		return true
 	}
 	i := strings.Index(link, "://")
@@ -297,7 +273,7 @@ func matchProto(link, proto string) bool {
 }
 
 func protoName(p string) string {
-	if p == "" {
+	if p == "" || p == "all" {
 		return "全部"
 	}
 	return p
@@ -307,9 +283,9 @@ func protoName(p string) string {
 
 // nodeName 取节点链接的展示名称（#fragment，没有则用 host:port）。
 func nodeName(link string) string {
-	u, err := url.Parse(link)
+	u, err := parseNodeURL(link)
 	if err != nil || u.Hostname() == "" {
-		return cutAt(link, '#')
+		return "无效节点"
 	}
 	if u.Fragment != "" {
 		return u.Fragment
@@ -866,24 +842,32 @@ func currentNodeAddr(cfgDir string) string {
 	if err != nil {
 		return ""
 	}
+	type endpoint struct {
+		Address string
+		Port    int
+	}
 	var cfg struct {
 		Outbounds []struct {
-			Protocol string `json:"protocol"`
+			Protocol string
 			Settings struct {
-				Vnext []struct {
-					Address string `json:"address"`
-					Port    int    `json:"port"`
-				} `json:"vnext"`
-			} `json:"settings"`
-		} `json:"outbounds"`
+				Vnext   []endpoint
+				Servers []endpoint
+			}
+		}
 	}
 	if json.Unmarshal(data, &cfg) != nil {
 		return ""
 	}
 	for _, ob := range cfg.Outbounds {
-		if ob.Protocol == "vless" && len(ob.Settings.Vnext) > 0 {
-			v := ob.Settings.Vnext[0]
-			return net.JoinHostPort(v.Address, strconv.Itoa(v.Port))
+		var targets []endpoint
+		switch ob.Protocol {
+		case "vless", "vmess":
+			targets = ob.Settings.Vnext
+		case "trojan", "shadowsocks":
+			targets = ob.Settings.Servers
+		}
+		if len(targets) > 0 {
+			return net.JoinHostPort(targets[0].Address, strconv.Itoa(targets[0].Port))
 		}
 	}
 	return ""
@@ -953,31 +937,44 @@ func decodeHex4(s string) (rune, bool) {
 func buildXrayConfig(link string, port int, withRouting bool, accessLog, errorLog string) ([]byte, error) {
 	// 先把字面 \uXXXX 还原 —— 见 sanitizeNodeLink 注释。
 	link = sanitizeNodeLink(link)
-	u, err := url.Parse(link)
-	if err != nil || u.Hostname() == "" || u.Port() == "" {
-		return nil, fmt.Errorf("无法解析节点链接: %s", cutAt(link, '#'))
-	}
-	if !strings.EqualFold(u.Scheme, "vless") {
-		return nil, fmt.Errorf("暂只支持 vless 节点，当前协议: %s", u.Scheme)
+	u, err := parseNodeURL(link)
+	if err != nil {
+		return nil, err
 	}
 	q := u.Query()
 	nodePort, _ := strconv.Atoi(u.Port())
-
-	user := map[string]interface{}{"id": u.User.Username(), "encryption": "none"}
-	if flow := q.Get("flow"); flow != "" {
-		user["flow"] = flow
+	server := map[string]any{"address": u.Hostname(), "port": nodePort}
+	protocol := u.Scheme
+	key := "servers"
+	switch protocol {
+	case "vless", "vmess":
+		key = "vnext"
+		user := map[string]any{"id": u.User.Username()}
+		if protocol == "vless" {
+			user["encryption"] = "none"
+			if flow := q.Get("flow"); flow != "" {
+				user["flow"] = flow
+			}
+		} else {
+			user["security"] = cmp.Or(q.Get("scy"), "auto")
+		}
+		server["users"] = []any{user}
+	case "trojan":
+		server["password"] = u.User.Username()
+		if q.Get("security") == "" {
+			q.Set("security", "tls")
+		}
+	case "ss":
+		protocol = "shadowsocks"
+		if q.Get("plugin") != "" {
+			return nil, fmt.Errorf("暂不支持 Shadowsocks 插件")
+		}
+		server["method"] = u.User.Username()
+		server["password"], _ = u.User.Password()
+	default:
+		return nil, fmt.Errorf("暂不支持节点协议: %s", protocol)
 	}
-	outbound := map[string]interface{}{
-		"tag":      "proxy",
-		"protocol": "vless",
-		"settings": map[string]interface{}{
-			"vnext": []interface{}{map[string]interface{}{
-				"address": u.Hostname(),
-				"port":    nodePort,
-				"users":   []interface{}{user},
-			}},
-		},
-	}
+	outbound := map[string]any{"tag": "proxy", "protocol": protocol, "settings": map[string]any{key: []any{server}}}
 
 	stream := map[string]interface{}{}
 	network := strings.ToLower(q.Get("type"))

@@ -46,7 +46,7 @@
           <tr><td class="k">PROXY 127.0.0.1:10808</td><td>交给本地 xray，再由下面的 xray 路由做二次分流</td></tr>
         </table>
         <ul>
-          <li>PAC 内容来自用户数据目录（%AppData%\xpilot）下的 <code>html/pac</code> 文件，由你自行维护（标准 FindProxyForURL 语法），xpilot 不生成它的内容，只负责通过 <code>http://127.0.0.1:6001/pac</code> 提供给系统；</li>
+          <li>「PAC 规则」页可以添加域名。保存时会更新用户数据目录下的 <code>html/pac</code> 文件，并自动刷新系统 PAC。</li>
           <li>修改 html/pac 后点标题栏的“刷新 PAC”：xpilot 给 PAC 地址追加新的随机参数写回注册表并广播系统刷新，浏览器检测到 URL 变化会立即重新拉取规则；不手动刷新的话，最迟下一轮选点也会自动生效；</li>
           <li>“打开注册表”按钮可直接定位到系统代理所在的注册表项（Internet Settings）。</li>
         </ul>
@@ -70,7 +70,7 @@
         <summary>分流规则与说明</summary>
         <p>只有被 PAC 交给 10808 端口的流量才会进入 xray，按下面的规则二次分流。规则由 xpilot 生成配置时写死，每次选点落地都会重建，改路由需要改代码（buildXrayConfig）。</p>
         <p><b>入站</b>：mixed 混合协议监听 127.0.0.1:10808（socks5 与 http 同端口，允许 UDP），开启流量嗅探（http/tls/quic）——从 TLS SNI、HTTP Host 还原真实目标域名，域名规则按嗅探结果匹配。</p>
-        <p><b>出站</b>：共 3 个——proxy（当前选中的 vless 节点，第一个出站）、direct（freedom，本机直接连出）、block（blackhole 黑洞，已预置但当前没有规则引用）。</p>
+        <p><b>出站</b>：共 3 个——proxy（当前选中的节点，第一个出站）、direct（freedom，本机直接连出）、block（blackhole 黑洞，已预置但当前没有规则引用）。</p>
         <p><b>域名策略 domainStrategy = AsIs</b>：路由只按域名规则匹配，不做本地 DNS 解析。不用 IPIfNonMatch 的原因：它需要先解析域名再匹配 IP 规则，而国内 ISP 的 DNS 会对被墙域名返回污染地址（例如谷歌的 203.208.x.x），这些假 IP 在 geoip 库里属于中国，国外站点会被“国内 IP → 直连”规则误判而打不开；AsIs 下未命中域名规则的域名把域名原样交给出站、由节点服务器负责解析，既不误判也更快。</p>
         <table class="route-tbl">
           <thead><tr><th>顺序</th><th>匹配条件</th><th>走向</th><th>说明</th></tr></thead>

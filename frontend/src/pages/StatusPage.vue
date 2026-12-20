@@ -92,7 +92,7 @@ function speedText(m) {
   return (m && (m.speedText || fmtSpeed(m.speedBps))) || '—'
 }
 
-// 当前运行节点的 vless:// 分享链接生成二维码，手机 v2rayNG 直接扫码导入。
+// 当前运行节点的分享链接生成二维码，手机 v2rayNG 直接扫码导入。
 const qrDataURL = ref('')
 let qrSeq = 0
 async function renderQR(link) {

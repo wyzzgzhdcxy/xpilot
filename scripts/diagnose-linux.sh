@@ -1,17 +1,17 @@
 #!/bin/bash
-# xpilot 控制台外网访问诊断
+# xpilot PAC 外网访问诊断
 #
 # 用法：把本文件和 xpilot 放在同一目录，然后
 #     chmod +x diagnose.sh && ./diagnose.sh
 #
-# 逐环节排查"外网打不开控制台"，最后给出结论。
+# 逐环节排查"外网无法读取 PAC"，最后给出结论。
 
 PORT=6001
 BIN="$(dirname "$0")/xpilot"
 
 hr() { echo "────────────────────────────────────────"; }
 
-echo "════════ xpilot 控制台外网访问诊断 ════════"
+echo "════════ xpilot PAC 外网访问诊断 ════════"
 echo
 
 # ---------- 1. 进程在不在 ----------
@@ -44,8 +44,7 @@ if echo "$LISTEN" | grep -qE '127\.0\.0\.1:|\[::1\]:'; then
     echo "  ✗ 只监听回环 —— 外网访问不到（这是默认的安全设置，不是故障）"
     echo "    改成对外监听："
     echo "      XPILOT_WEB_LISTEN=0.0.0.0 XPILOT_WEB_TOKEN=你的令牌 $BIN"
-    echo "    或改配置文件 $( [ -n "$DATA" ] && echo "$DATA" || echo "~/.config" )/xpilot/config/xpilot.json："
-    echo "      \"webListen\": \"0.0.0.0\", \"webToken\": \"你的令牌\""
+    echo "    或在参数设置中将控制台监听地址改为「允许外网访问」"
     echo "    改完必须重启进程才生效。"
 elif echo "$LISTEN" | grep -qE '0\.0\.0\.0:|\*:|\[::\]:'; then
     echo "  ✓ 对外监听正常，接着往下看"
@@ -57,10 +56,14 @@ echo "【3】生效的配置"
 DATA=$(cat /proc/$PID/environ 2>/dev/null | tr '\0' '\n' | grep '^XDG_CONFIG_HOME=' | cut -d= -f2)
 [ -z "$DATA" ] && DATA="$HOME/.config"
 echo "  数据目录: $DATA/xpilot"
-if [ -f "$DATA/xpilot/config/xpilot.json" ]; then
-    grep -E '"webListen"|"webToken"' "$DATA/xpilot/config/xpilot.json" | sed 's/^/  /'
+if [ -f "$DATA/xpilot/reports.db" ]; then
+    if command -v sqlite3 >/dev/null 2>&1; then
+        sqlite3 -header -readonly "$DATA/xpilot/reports.db" "SELECT web_listen,lan_pac FROM settings WHERE id=1;"
+    else
+        echo "  已找到 reports.db，请在桌面端查看监听设置"
+    fi
 else
-    echo "  ✗ 找不到 xpilot.json"
+    echo "  ✗ 找不到 reports.db"
 fi
 
 # ---------- 4. 进程实际拿到的环境变量 ----------
@@ -68,18 +71,18 @@ hr
 echo "【4】进程实际的环境变量"
 ENVX=$(cat /proc/$PID/environ 2>/dev/null | tr '\0' '\n' | grep '^XPILOT_')
 if [ -n "$ENVX" ]; then
-    echo "$ENVX" | sed 's/^/  /'
+    echo "$ENVX" | sed -e 's/^XPILOT_WEB_TOKEN=.*/XPILOT_WEB_TOKEN=***/' -e 's/^/  /'
 else
-    echo "  （没有 XPILOT_* 环境变量 → 靠配置文件控制）"
+    echo "  （没有 XPILOT_* 环境变量 → 使用数据库参数）"
 fi
 
 # ---------- 5. 本机自测 ----------
 hr
 echo "【5】本机自测（排除程序自身问题）"
-CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/" 2>/dev/null)
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/pac" 2>/dev/null)
 echo "  127.0.0.1:$PORT → $CODE"
 case "$CODE" in
-    200|302) echo "  ✓ 程序本身正常（302 = 已开启令牌，跳登录页，属正常）" ;;
+    200|403) echo "  ✓ PAC 服务可达（403 表示需要令牌）" ;;
     000)     echo "  ✗ 连不上 —— 程序有问题，不是网络问题" ;;
     *)       echo "  ? 异常状态码 $CODE" ;;
 esac

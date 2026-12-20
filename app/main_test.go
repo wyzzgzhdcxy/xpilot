@@ -96,7 +96,8 @@ func TestXrayTestAllFakeNodes(t *testing.T) {
 	links := []string{
 		"vless://11111111-2222-3333-4444-555555555555@127.0.0.1:1?type=tcp&security=none#fake-dead-1",
 		"vless://11111111-2222-3333-4444-555555555555@127.0.0.1:2?type=tcp&security=none#fake-dead-2",
-		"ss://YWVzLTI1Ni1nY206dGVzdA==@127.0.0.1:3#not-vless", // 非 vless，应在生成配置时报错
+		"ss://YWVzLTI1Ni1nY206dGVzdA==@127.0.0.1:3#fake-ss",
+		"unknown://127.0.0.1:4#unsupported",
 	}
 	rows, err := xrayTestAll(links, xrayTestOpts{
 		serverURL:    "https://www.gstatic.com/generate_204",
@@ -110,9 +111,9 @@ func TestXrayTestAllFakeNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("xrayTestAll 返回错误: %v", err)
 	}
-	// ss 链接在生成配置阶段就失败，不产生结果行
-	if len(rows) != 2 {
-		t.Fatalf("期望 2 行结果（两个假 vless），得到 %d", len(rows))
+	// 未支持的协议在生成配置阶段失败，不产生结果行
+	if len(rows) != 3 {
+		t.Fatalf("期望 3 行结果（两个 vless 和一个 ss），得到 %d", len(rows))
 	}
 	for _, r := range rows {
 		t.Logf("name=%q addr=%q latency=%v speed=%q", r.name, r.addr, r.latencyMs, r.speedText)

@@ -8,6 +8,7 @@ import { Events } from '@wailsio/runtime'
 export const state = reactive({
   loaded: false,
   cfg: {},
+  configError: '',
   defaults: {},
   running: false,
   stage: '',
@@ -44,6 +45,7 @@ export async function refresh() {
     }
     setOffline(false)
     state.loaded = true
+    state.configError = s.configError || ''
     // 配置没变时不替换对象：避免轮询触发参数表单的 watch，把用户正在输入的内容覆盖掉。
     if (JSON.stringify(state.cfg) !== JSON.stringify(s.cfg || {})) state.cfg = s.cfg || {}
     if (JSON.stringify(state.defaults) !== JSON.stringify(s.defaults || {})) state.defaults = s.defaults || {}
@@ -124,8 +126,10 @@ export async function saveConfig(body) {
   return post('/api/config', body)
 }
 
-export async function loadFile(name) {
-  const resp = await fetch('/api/file?name=' + encodeURIComponent(name), { cache: 'no-store' })
+export async function loadFile(name, format = '') {
+  const query = new URLSearchParams({ name })
+  if (format) query.set('format', format)
+  const resp = await fetch('/api/file?' + query, { cache: 'no-store' })
   if (!resp.ok) throw new Error('HTTP ' + resp.status)
   return resp.json()
 }
