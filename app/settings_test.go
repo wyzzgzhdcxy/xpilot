@@ -52,7 +52,7 @@ func TestSQLiteSettings(t *testing.T) {
 			t.Fatal("接受了非法参数", bad)
 		}
 	}
-	if _, err := s.reportStore.db.Exec("UPDATE settings SET top_count=8 WHERE id=1"); err != nil {
+	if _, err := s.reportStore.db.Exec("UPDATE settings SET value='8' WHERE key='top'"); err != nil {
 		t.Fatal(err)
 	}
 	got := request("GET", "/api/config", "")
@@ -76,6 +76,85 @@ func TestSQLiteSettings(t *testing.T) {
 	}
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
 		t.Fatal("重新生成旧文件")
+	}
+}
+
+func TestMigrateSingleRowSettings(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenReportStore(filepath.Join(dir, "reports.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	db := store.db
+	_, err = db.Exec(`CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1),
+        proto, country, subscribe_urls, default_node_link, top_count, download_size_mb,
+        download_timeout_sec, max_latency_ms, select_interval_min, server_url, latency_url,
+        workers, tcp_test, probe_latency_fast_ms, probe_loss_fast, probe_latency_full_ms,
+        probe_loss_full, probe_min_speed_bps, web_listen, lan_pac, pac_token);
+        INSERT INTO settings VALUES (1,'all','jp','["one","two"]','node',7,15,62,950,40,
+        'speed','latency',12,0,120,0.015,370,0.072,3145728,'127.0.0.1',1,'legacy-value')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := appConfig{
+		Proto: "all", Country: "jp", SubscribeURLs: []string{"one", "two"}, DefaultNodeLink: "node",
+		Top: 7, DownloadSizeMB: 15, DownloadTimeoutS: 62, MaxLatencyMS: 950, SelectIntervalMin: 40,
+		ServerURL: "speed", LatencyURL: "latency", Workers: 12, TCPTest: false, ProbeLatencyFastMs: 120,
+		ProbeLossFast: 0.015, ProbeLatencyFullMs: 370, ProbeLossFull: 0.072, ProbeMinSpeedBps: 3145728,
+		WebListen: "127.0.0.1", LanPAC: true, WebToken: "legacy-value",
+	}
+	for i := 0; i < 2; i++ {
+		got, err := store.initConfig(dir)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("第 %d 次初始化参数不一致: %v", i+1, err)
+		}
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM settings").Scan(&count); err != nil || count != 21 {
+			t.Fatalf("参数数量 %d: %v", count, err)
+		}
+	}
+	for key, wantValue := range map[string]string{"proto": "all", "top": "7", "lanPac": "true", "probeLossFast": "0.015", "subscribeURLs": `["one","two"]`} {
+		var value string
+		if err := db.QueryRow("SELECT value FROM settings WHERE key=?", key).Scan(&value); err != nil || value != wantValue {
+			t.Fatalf("键 %s 保存格式错误: %v", key, err)
+		}
+	}
+	if err := store.savePACToken("changed"); err != nil {
+		t.Fatal(err)
+	}
+	want.WebToken = "changed"
+	if _, err := db.Exec(`CREATE TRIGGER prevent_update BEFORE UPDATE ON settings
+        WHEN NEW.key='top' BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	changed := want
+	changed.Top = 14
+	changed.Country = "us"
+	if err := store.saveConfig(changed); err == nil {
+		t.Fatal("写入应失败")
+	}
+	if got, err := store.readConfig(); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("保存失败未回滚: %v", err)
+	}
+}
+
+func TestInvalidLegacyRowPreserved(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenReportStore(filepath.Join(dir, "reports.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if _, err := store.db.Exec("CREATE TABLE settings(id INTEGER PRIMARY KEY," + legacySettingsColumns + "); INSERT INTO settings(id,proto) VALUES(1,'all')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.initConfig(dir); err == nil {
+		t.Fatal("不应迁移无法读取的旧参数")
+	}
+	var proto string
+	if err := store.db.QueryRow("SELECT proto FROM settings WHERE id=1").Scan(&proto); err != nil || proto != "all" {
+		t.Fatal("迁移失败后原表应保持不变")
 	}
 }
 

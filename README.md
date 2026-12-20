@@ -676,7 +676,7 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 
 ## 配置项
 
-参数保存到 `%AppData%\xpilot\reports.db` 的 `settings` 表。首次升级时自动导入旧版 `config/xpilot.json`，写入成功后删除旧文件。
+参数保存到 `%AppData%\xpilot\reports.db` 的 `settings` 表。每个参数占一行，`key` 是下表中的参数名，`value` 保存对应值。字符串直接存储，布尔值使用 `true` 或 `false`，订阅地址用 JSON 数组表示。升级时自动迁移旧版单行参数表。如果数据库还没有参数，程序会导入旧版 `config/xpilot.json`，写入成功后删除旧文件。
 
 **数字字段受两级校验**：前端（即时提示 + HTML5 原生 `min`/`max`/`required`）
 与后端（`validateConfig`，校验接口输入）。两处范围定义必须同步——

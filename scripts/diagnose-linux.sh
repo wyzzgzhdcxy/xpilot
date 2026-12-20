@@ -58,7 +58,7 @@ DATA=$(cat /proc/$PID/environ 2>/dev/null | tr '\0' '\n' | grep '^XDG_CONFIG_HOM
 echo "  数据目录: $DATA/xpilot"
 if [ -f "$DATA/xpilot/reports.db" ]; then
     if command -v sqlite3 >/dev/null 2>&1; then
-        sqlite3 -header -readonly "$DATA/xpilot/reports.db" "SELECT web_listen,lan_pac FROM settings WHERE id=1;"
+        sqlite3 -header -readonly "$DATA/xpilot/reports.db" "SELECT key,value FROM settings WHERE key IN ('webListen','lanPac');"
     else
         echo "  已找到 reports.db，请在桌面端查看监听设置"
     fi

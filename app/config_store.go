@@ -7,19 +7,168 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 )
 
-// 与选点报告共用 reports.db。参数逐列存储，只有订阅地址列表需要序列化。
-const settingsColumns = `proto, country, subscribe_urls, default_node_link, top_count,
+const createSettings = `CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+)`
+
+const upsertSetting = `INSERT INTO settings(key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value<>excluded.value`
+
+// 参数名与接口字段一致。PAC 令牌只在数据库内保存，不对参数接口公开。
+func (c *appConfig) settingFields() map[string]any {
+	v := reflect.ValueOf(c).Elem()
+	fields := map[string]any{"pacToken": &c.WebToken}
+	for i := 0; i < v.NumField(); i++ {
+		key, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("json"), ",")
+		if key != "" && key != "-" {
+			fields[key] = v.Field(i).Addr().Interface()
+		}
+	}
+	return fields
+}
+
+func (s *ReportStore) readConfig() (appConfig, error) {
+	c := defaultConfig()
+	fields := c.settingFields()
+	rows, err := s.db.Query("SELECT key, value FROM settings")
+	if err != nil {
+		return c, err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return c, err
+		}
+		field, ok := fields[key]
+		if !ok {
+			continue
+		}
+		found = true
+		if str, ok := field.(*string); ok {
+			*str = value
+		} else if err := json.Unmarshal([]byte(value), field); err != nil {
+			return c, fmt.Errorf("参数 %s 格式错误: %w", key, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return c, err
+	}
+	if !found {
+		return c, sql.ErrNoRows
+	}
+	if msg := validateConfig(c); msg != "" {
+		return c, errors.New(msg)
+	}
+	return c, nil
+}
+
+func (s *ReportStore) saveConfig(c appConfig) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := writeSettings(tx, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeSettings(tx *sql.Tx, c appConfig) error {
+	if msg := validateConfig(c); msg != "" {
+		return errors.New(msg)
+	}
+	stmt, err := tx.Prepare(upsertSetting)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for key, field := range c.settingFields() {
+		// 文本直接保存，数值、布尔值和订阅地址数组按各自类型编码。
+		var value string
+		if str, ok := field.(*string); ok {
+			value = *str
+		} else {
+			data, err := json.Marshal(field)
+			if err != nil {
+				return err
+			}
+			value = string(data)
+		}
+		if _, err := stmt.Exec(key, value); err != nil {
+			return fmt.Errorf("保存参数 %s 失败: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func (s *ReportStore) savePACToken(token string) error {
+	_, err := s.db.Exec(upsertSetting, "pacToken", token)
+	return err
+}
+
+// 在同一事务内读取旧行、替换表结构并写入全部键值。任一步失败都保留原表。
+func (s *ReportStore) ensureSettings() error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var old bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('settings') WHERE name='id')`).Scan(&old); err != nil {
+		return err
+	}
+	if !old {
+		if _, err := tx.Exec(createSettings); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+
+	var count int
+	if err := tx.QueryRow("SELECT count(*) FROM settings").Scan(&count); err != nil {
+		return err
+	}
+	if count > 1 {
+		return errors.New("旧参数表存在多条记录，已取消迁移")
+	}
+	var c appConfig
+	if count == 1 {
+		c, err = readLegacySettings(tx)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("DROP TABLE settings"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(createSettings); err != nil {
+		return err
+	}
+	if count == 1 {
+		if err := writeSettings(tx, c); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+const legacySettingsColumns = `proto, country, subscribe_urls, default_node_link, top_count,
     download_size_mb, download_timeout_sec, max_latency_ms, select_interval_min,
     server_url, latency_url, workers, tcp_test, probe_latency_fast_ms, probe_loss_fast,
     probe_latency_full_ms, probe_loss_full, probe_min_speed_bps, web_listen, lan_pac, pac_token`
 
-func (s *ReportStore) readConfig() (appConfig, error) {
+func readLegacySettings(tx *sql.Tx) (appConfig, error) {
 	var c appConfig
 	var urls string
-	err := s.db.QueryRow(`SELECT `+settingsColumns+` FROM settings WHERE id=1`).Scan(
+	err := tx.QueryRow(`SELECT `+legacySettingsColumns+` FROM settings WHERE id=1`).Scan(
 		&c.Proto, &c.Country, &urls, &c.DefaultNodeLink, &c.Top, &c.DownloadSizeMB,
 		&c.DownloadTimeoutS, &c.MaxLatencyMS, &c.SelectIntervalMin, &c.ServerURL,
 		&c.LatencyURL, &c.Workers, &c.TCPTest, &c.ProbeLatencyFastMs, &c.ProbeLossFast,
@@ -36,41 +185,9 @@ func (s *ReportStore) readConfig() (appConfig, error) {
 	return c, nil
 }
 
-func (s *ReportStore) saveConfig(c appConfig) error {
-	if msg := validateConfig(c); msg != "" {
-		return errors.New(msg)
-	}
-	urls, err := json.Marshal(c.SubscribeURLs)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`INSERT OR REPLACE INTO settings(id, `+settingsColumns+`)
-        VALUES(1, ?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?, ?,?,?,?,?, ?)`,
-		c.Proto, c.Country, string(urls), c.DefaultNodeLink, c.Top, c.DownloadSizeMB,
-		c.DownloadTimeoutS, c.MaxLatencyMS, c.SelectIntervalMin, c.ServerURL,
-		c.LatencyURL, c.Workers, c.TCPTest, c.ProbeLatencyFastMs, c.ProbeLossFast,
-		c.ProbeLatencyFullMs, c.ProbeLossFull, c.ProbeMinSpeedBps, c.WebListen, c.LanPAC, c.WebToken)
-	return err
-}
-
-func (s *ReportStore) savePACToken(token string) error {
-	_, err := s.db.Exec("UPDATE settings SET pac_token=? WHERE id=1", token)
-	return err
-}
-
 // 初始化时仅在数据库没有参数的情况下导入旧文件。写入成功后才删除旧文件。
 func (s *ReportStore) initConfig(dir string) (appConfig, error) {
-	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS settings (
-        id INTEGER PRIMARY KEY CHECK(id=1),
-        proto TEXT NOT NULL, country TEXT NOT NULL, subscribe_urls TEXT NOT NULL,
-        default_node_link TEXT NOT NULL, top_count INTEGER NOT NULL, download_size_mb INTEGER NOT NULL,
-        download_timeout_sec INTEGER NOT NULL, max_latency_ms INTEGER NOT NULL, select_interval_min INTEGER NOT NULL,
-        server_url TEXT NOT NULL, latency_url TEXT NOT NULL, workers INTEGER NOT NULL, tcp_test INTEGER NOT NULL,
-        probe_latency_fast_ms INTEGER NOT NULL, probe_loss_fast REAL NOT NULL,
-        probe_latency_full_ms INTEGER NOT NULL, probe_loss_full REAL NOT NULL, probe_min_speed_bps REAL NOT NULL,
-        web_listen TEXT NOT NULL, lan_pac INTEGER NOT NULL, pac_token TEXT NOT NULL
-    )`)
-	if err != nil {
+	if err := s.ensureSettings(); err != nil {
 		return appConfig{}, err
 	}
 	c, err := s.readConfig()
