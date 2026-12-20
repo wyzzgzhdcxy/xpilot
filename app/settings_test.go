@@ -184,20 +184,100 @@ func TestSettingsFirstRun(t *testing.T) {
 	}
 }
 
+func TestMigrateLegacyDBName(t *testing.T) {
+	t.Setenv(envWebListen, "")
+	t.Setenv(envWebToken, "")
+	dir := t.TempDir()
+
+	// 旧版数据库写好参数，模拟升级前的安装。
+	old := filepath.Join(dir, legacyDBFileName)
+	store, err := OpenReportStore(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.initConfig(dir); err != nil {
+		t.Fatal(err)
+	}
+	c := defaultConfig()
+	c.Top = 19
+	c.WebToken = "legacy-token"
+	if err := store.saveConfig(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	migrateLegacyDB(dir)
+
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("旧数据库 %s 未迁走", old)
+	}
+	target := filepath.Join(dir, dbFileName)
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("新数据库 %s 不存在: %v", target, err)
+	}
+
+	s := NewService(dir)
+	defer s.reportStore.Close()
+	if s.cfg.Top != 19 || s.cfg.WebToken != "legacy-token" {
+		t.Fatal("迁移后参数丢失")
+	}
+}
+
+func TestMigrateLegacyDBNameSidecars(t *testing.T) {
+	dir := t.TempDir()
+	// 只用普通文件验证边车文件也被改名，不放入会被 SQLite 当作真实 WAL 解析的内容。
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.WriteFile(filepath.Join(dir, legacyDBFileName+suffix), []byte("data"+suffix), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migrateLegacyDB(dir)
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		old := filepath.Join(dir, legacyDBFileName+suffix)
+		target := filepath.Join(dir, dbFileName+suffix)
+		if _, err := os.Stat(old); !os.IsNotExist(err) {
+			t.Fatalf("旧文件 %s 未迁走", old)
+		}
+		got, err := os.ReadFile(target)
+		if err != nil || string(got) != "data"+suffix {
+			t.Fatalf("新文件 %s 内容错误: %v", target, err)
+		}
+	}
+}
+
+func TestMigrateLegacyDBNameNoOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{legacyDBFileName, dbFileName} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	migrateLegacyDB(dir)
+	got, err := os.ReadFile(filepath.Join(dir, dbFileName))
+	if err != nil || string(got) != dbFileName {
+		t.Fatal("新数据库被旧文件覆盖", err)
+	}
+}
+
 func TestAddPACDomain(t *testing.T) {
-	s := &Service{htmlDir: t.TempDir()}
-	path := filepath.Join(s.htmlDir, "pac")
+	dir := t.TempDir()
+	s := NewService(dir)
+	defer s.reportStore.Close()
+
 	data, err := os.ReadFile("../html/pac")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	before, pos := parsePACList(data)
+	before, _ := parsePACList(data)
 	if len(before) == 0 {
 		t.Fatal("未识别内嵌 PAC")
 	}
+	if seeded, err := s.listPACDomains(); err != nil || len(seeded) == 0 {
+		t.Fatalf("内嵌默认域名未种入数据库: %d, %v", len(seeded), err)
+	}
+
 	d, err := s.addPACDomain(" TeSt-New.Example. ")
 	if err != nil || d != "test-new.example" {
 		t.Fatal(d, err)
@@ -207,23 +287,40 @@ func TestAddPACDomain(t *testing.T) {
 			t.Errorf("不应接受 %q", input)
 		}
 	}
-	updated, err := os.ReadFile(path)
+	list, err := s.listPACDomains()
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, _ := parsePACList(updated)
-	if len(list) != len(before)+1 || list[0] != d || !reflect.DeepEqual(list[1:], before) || !strings.HasSuffix(string(updated), string(data[pos:])) {
-		t.Fatal("PAC 脚本或已有域名被破坏")
+	if len(list) != len(before)+1 || list[len(list)-1] != d {
+		t.Fatal("新增域名未追加到清单，或清单被破坏")
 	}
-	if err := os.WriteFile(path, []byte(defaultPacScript), 0600); err != nil {
+	for i := range before {
+		if list[i] != before[i] {
+			t.Fatal("已有域名被改动")
+		}
+	}
+
+	// 生成的 PAC 必须包含新域名和原有域名，且判定逻辑与旧版一致。
+	pac := string(buildPAC(list))
+	if !strings.Contains(pac, `"test-new.example"`) || !strings.Contains(pac, `"000webhost.com"`) {
+		t.Fatal("动态生成的 PAC 缺少域名")
+	}
+	for _, snippet := range []string{"var proxy = 'PROXY 127.0.0.1:10808;DIRECT;'", "host.endsWith(\".\" + rule)", "function FindProxyForURL"} {
+		if !strings.Contains(pac, snippet) {
+			t.Fatalf("动态生成的 PAC 缺少关键逻辑: %s", snippet)
+		}
+	}
+
+	// 用户清空清单后，重启不应被默认列表重新覆盖。
+	if err := s.reportStore.replacePACDomains(nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.addPACDomain("a.test"); err == nil {
-		t.Fatal("不应更改自定义脚本")
+	restarted := NewService(dir)
+	defer restarted.reportStore.Close()
+	if got, err := restarted.listPACDomains(); err != nil || len(got) != 0 {
+		t.Fatalf("清空的清单被重新种入: %d, %v", len(got), err)
 	}
-	if got, _ := os.ReadFile(path); string(got) != defaultPacScript {
-		t.Fatal("改写了自定义脚本")
-	}
+
 	rec := httptest.NewRecorder()
 	s.pacMux().ServeHTTP(rec, httptest.NewRequest("POST", "/api/pac-domain", nil))
 	if rec.Code != http.StatusNotFound {

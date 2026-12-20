@@ -6,13 +6,15 @@ package main
 //   - application.New 创建应用；Assets 直接挂 app.Service 的 WebHandler，
 //     页面、/api 与运行报告全部由桌面窗口同源提供（6001 端口只提供 PAC）；
 //   - RegisterService 绑定 DesktopService，供前端/调试调用原生能力；
-//   - 单实例：第二次启动直接唤醒已有窗口（application.New 内完成检测）；
+//   - 单实例：第二次启动默认唤醒已有窗口；带 -s 时保持已有窗口状态不变；
+//   - -s 静默启动：首实例窗口初始隐藏，只留托盘图标（application.New 内完成单实例检测）；
 //   - 关闭窗口只隐藏不退出（代理是常驻服务），托盘菜单负责显示/退出；
 //   - 退出时 OnShutdown 统一清理系统 PAC 与内嵌 xray。
 
 import (
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -22,6 +24,21 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
+
+// startMinimizedFlag 是静默启动参数：带 -s 启动时主窗口初始隐藏，只留托盘图标。
+const startMinimizedFlag = "-s"
+
+// wantsStartMinimized 判断命令行参数里是否带了 -s。
+// 首实例用它决定窗口是否初始隐藏；单实例回调用它解析第二个实例的启动参数，
+// 判断这次启动是否应当打扰已运行实例的窗口状态。
+func wantsStartMinimized(args []string) bool {
+	for _, arg := range args {
+		if arg == startMinimizedFlag {
+			return true
+		}
+	}
+	return false
+}
 
 // DesktopInfo 是桌面端信息快照，通过 Wails 绑定暴露给前端/调试工具。
 type DesktopInfo struct {
@@ -107,6 +124,12 @@ func openPath(path string) error {
 
 // runApp 拉起 Wails v3 应用。必须在 main goroutine 调用。
 func runApp(svc *app.Service, baseDir string) {
+	// -s：静默启动，代理照常拉起，但主窗口一开始就藏进系统托盘。
+	startMinimized := wantsStartMinimized(os.Args[1:])
+	if startMinimized {
+		fmt.Println("-s 静默启动：主窗口初始隐藏，仅驻留系统托盘")
+	}
+
 	// 共用 WebView2 用户数据目录：与自研其它 Wails 程序共享浏览器进程与登录态。
 	udfPath, udfErr := EnsureSharedUserDataDir()
 	if udfErr != nil {
@@ -134,7 +157,13 @@ func runApp(svc *app.Service, baseDir string) {
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "xpilot-3f7a5d2e-8c41-4b96-a0d3-6e1f9b2c7a54",
-			OnSecondInstanceLaunch: func(_ application.SecondInstanceData) {
+			OnSecondInstanceLaunch: func(data application.SecondInstanceData) {
+				// 第二次以 -s 启动：只确保有实例在跑，绝不改变已有窗口的显示/隐藏状态。
+				// 不带 -s 时保持原行为——唤醒已有窗口（托盘左键/菜单同理）。
+				if wantsStartMinimized(data.Args) {
+					fmt.Println("已有实例在运行，-s 静默启动：保持当前窗口状态不变")
+					return
+				}
 				if mainWindow != nil {
 					mainWindow.UnMinimise()
 					mainWindow.Show()
@@ -181,6 +210,9 @@ func runApp(svc *app.Service, baseDir string) {
 		MinHeight:        640,
 		URL:              "/",
 		BackgroundColour: application.NewRGB(22, 24, 31),
+		// Hidden 让 WebView 照常初始化，但窗口不闪一下就直接进托盘；
+		// 托盘单击/「显示控制台」调用 Show() 即可唤出。
+		Hidden: startMinimized,
 	})
 	desktop.window = mainWindow
 
@@ -197,13 +229,26 @@ func runApp(svc *app.Service, baseDir string) {
 	}
 }
 
-// setupTray 创建系统托盘：显示控制台 / 浏览器打开 / 数据与日志目录 / 退出。
+// setupTray 创建系统托盘：左键单击唤出控制台，右键菜单提供显示控制台 /
+// 数据与日志目录 / 退出。图标点击必须显式绑定 OnClick，否则在 Windows 上
+// Wails 只装一个空处理器，点击图标不会弹出窗口。
 func setupTray(wailsApp *application.App, desktop *DesktopService, icon []byte) {
 	tray := wailsApp.SystemTray.New()
 	if len(icon) > 0 {
 		tray.SetIcon(icon)
 	}
 	tray.SetTooltip("xpilot 代理管家")
+
+	// 左键单击托盘图标：唤出并聚焦主窗口。
+	// 关键：必须显式设置 OnClick。否则 Wails 在 Windows 上只装一个空处理器
+	// （仅打印 "Left Button Clicked" 调试日志），表现为「点了图标没弹窗」。
+	tray.OnClick(func() {
+		desktop.ShowWindow()
+	})
+	// 双击同样唤出（部分系统上双击不会先派发单击）。
+	tray.OnDoubleClick(func() {
+		desktop.ShowWindow()
+	})
 
 	menu := application.NewMenu()
 	menu.Add("显示控制台").OnClick(func(*application.Context) {

@@ -56,14 +56,16 @@ echo "【3】生效的配置"
 DATA=$(cat /proc/$PID/environ 2>/dev/null | tr '\0' '\n' | grep '^XDG_CONFIG_HOME=' | cut -d= -f2)
 [ -z "$DATA" ] && DATA="$HOME/.config"
 echo "  数据目录: $DATA/xpilot"
-if [ -f "$DATA/xpilot/reports.db" ]; then
+DB="$DATA/xpilot/xpilot.db"
+[ -f "$DB" ] || DB="$DATA/xpilot/reports.db"   # 兼容尚未启动新版完成迁移的旧安装
+if [ -f "$DB" ]; then
     if command -v sqlite3 >/dev/null 2>&1; then
-        sqlite3 -header -readonly "$DATA/xpilot/reports.db" "SELECT key,value FROM settings WHERE key IN ('webListen','lanPac');"
+        sqlite3 -header -readonly "$DB" "SELECT key,value FROM settings WHERE key IN ('webListen','lanPac');"
     else
-        echo "  已找到 reports.db，请在桌面端查看监听设置"
+        echo "  已找到 $(basename "$DB")，请在桌面端查看监听设置"
     fi
 else
-    echo "  ✗ 找不到 reports.db"
+    echo "  ✗ 找不到 xpilot.db"
 fi
 
 # ---------- 4. 进程实际拿到的环境变量 ----------

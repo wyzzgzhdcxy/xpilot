@@ -114,6 +114,21 @@ func (s *ReportStore) savePACToken(token string) error {
 	return err
 }
 
+// getSetting 读取单个参数；ok=false 表示没有这个键（不是错误）。
+func (s *ReportStore) getSetting(key string) (value string, ok bool, err error) {
+	err = s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return value, true, err
+}
+
+// setSetting 写入单个参数，复用参数表的 upsert 语义。
+func (s *ReportStore) setSetting(key, value string) error {
+	_, err := s.db.Exec(upsertSetting, key, value)
+	return err
+}
+
 // 在同一事务内读取旧行、替换表结构并写入全部键值。任一步失败都保留原表。
 func (s *ReportStore) ensureSettings() error {
 	tx, err := s.db.Begin()

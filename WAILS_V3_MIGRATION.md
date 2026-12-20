@@ -13,6 +13,8 @@
 - 2026-12-19：控制台由单文件 `html/console.html` 改造成 Vue 3 + Vite 单页应用（`frontend/`），构建产物 `frontend/dist` 内嵌进 exe；删除旧 `html/console.html`。
 - 2026-12-19：按用户要求调整端口与控制台边界：`6001` 只提供 `/pac`，不再暴露控制台页面、PWA 资源与 `/api`；控制台只在桌面窗口内使用。因 Windows Wails 资产服务无法承载 SSE，先改为轮询，随后按用户要求改成 Wails 原生事件（`xpilot:event` / `xpilot:access-log` / `xpilot:report`，前端 `@wailsio/runtime` Events.On）。移除「关闭代理」按钮与 `/api/shutdown`，退出程序统一由托盘「退出 xpilot」触发清理。
 - 2026-12-19：报告功能改为侧边栏「选点报告」菜单页面；不再生成 `xpilot-report.html`，每次选点把报告数据写入用户数据目录下的 `reports.db`（SQLite，纯 Go 驱动 modernc.org/sqlite），菜单页面通过 `/api/reports`、`/api/report` 读取并渲染。
+- 2026-12-20：运行数据库统一改名为 `xpilot.db`（旧 `reports.db` 启动时自动改名，含 WAL/SHM）；系统托盘图标左键/双击显式绑定「唤出并聚焦主窗口」，修复点击不弹窗。
+- 2026-12-20：PAC 改为动态生成——域名清单存入 `xpilot.db` 的 `pac_domains` 表，`html/pac` 不再落盘（仅作首次启动的默认种子，旧文件域名一次性迁入数据库），`/pac` 与 `/api/file?name=pac` 均由数据库生成。
 
 ### 需求清单
 

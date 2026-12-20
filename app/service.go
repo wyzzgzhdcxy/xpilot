@@ -1,7 +1,7 @@
 package app
 
 // 常驻服务：桌面控制台 + PAC HTTP 服务 + 定时选点 + 自愈，全部在一个进程里。
-// 用户参数和选点报告共用数据目录中的 reports.db。
+// 用户参数和选点报告共用数据目录中的 xpilot.db。
 
 import (
 	"encoding/json"
@@ -291,7 +291,8 @@ func NewService(baseDir string) *Service {
 	s.pacURL = readPacURL()
 	s.cfg = defaultConfig()
 	s.currentLink = readCurrentNodeLink(s.cfgDir)
-	store, err := OpenReportStore(filepath.Join(baseDir, "reports.db"))
+	migrateLegacyDB(baseDir)
+	store, err := OpenReportStore(filepath.Join(baseDir, dbFileName))
 	if err != nil {
 		fmt.Printf("初始化数据库失败: %v\n", err)
 	} else {
@@ -301,6 +302,7 @@ func NewService(baseDir string) *Service {
 		} else {
 			s.cfg = cfg
 		}
+		s.seedPACDomains(baseDir)
 	}
 	s.pacCfg = s.cfg
 	applyWebOverrides(&s.pacCfg, os.Getenv)
@@ -410,18 +412,18 @@ func (s *Service) refreshPAC() string {
 	return u
 }
 
-// ---------- PAC 文件与注册表 ----------
+// ---------- PAC 规则与注册表 ----------
 
-// pacHandler 返回 html/ 目录下的 PAC 规则文件（用户自己的文件，可手动编辑，
-// 改完点网页上的"刷新 PAC"或等下次运行自动刷新随机串生效）。
-func (s *Service) pacHandler(file string) http.HandlerFunc {
+// pacHandler 按数据库中的域名清单动态生成 PAC，不再读取磁盘上的 html/pac。
+// 改完域名后点"刷新 PAC"或等下次运行自动刷新随机串，浏览器即会重新拉取。
+func (s *Service) pacHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		data, err := os.ReadFile(filepath.Join(s.htmlDir, file))
+		domains, err := s.listPACDomains()
 		if err != nil {
-			http.NotFound(w, r)
+			http.Error(w, "PAC 规则读取失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		data = rewritePACForRequest(data, r)
+		data := rewritePACForRequest(buildPAC(domains), r)
 		w.Header().Set("Content-Type", "application/x-ns-proxy-autoconfig")
 		w.Write(data)
 	}
@@ -533,7 +535,7 @@ func (s *Service) handleOpenRegedit(w http.ResponseWriter, r *http.Request) {
 func (s *Service) newMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.serveWeb)
-	mux.HandleFunc("/pac", s.pacHandler("pac"))
+	mux.HandleFunc("/pac", s.pacHandler())
 	mux.HandleFunc("/api/config", s.handleConfig) // GET=页面加载时的参数与状态快照，POST=保存参数
 	mux.HandleFunc("/api/run", s.handleRun)
 	mux.HandleFunc("/api/select-with-check", s.handleSelectWithCheck)
@@ -552,7 +554,7 @@ func (s *Service) newMux() *http.ServeMux {
 // 6001 不再暴露控制台页面或任何 /api 接口 —— 控制台只存在于桌面窗口内。
 func (s *Service) pacMux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/pac", s.pacHandler("pac"))
+	mux.HandleFunc("/pac", s.pacHandler())
 	return mux
 }
 
@@ -721,28 +723,32 @@ func (s *Service) updateConfig(patch json.RawMessage) error {
 	return nil
 }
 
-// handleFileView 返回数据目录下指定文件的文本内容，供控制台"配置文件"页展示。
-// name 只接受白名单，防止任意路径读取。
+// handleFileView 返回控制台"配置文件"页要展示的内容。
+// name 只接受白名单：pac 从数据库动态生成（不再是磁盘文件），xray 读取数据目录下的配置文件。
 func (s *Service) handleFileView(w http.ResponseWriter, r *http.Request) {
-	files := map[string]string{
-		"pac":  filepath.Join(s.htmlDir, "pac"),
-		"xray": filepath.Join(s.cfgDir, "config.json"),
+	name := r.URL.Query().Get("name")
+	if name == "pac" {
+		domains, err := s.listPACDomains()
+		if err != nil {
+			writeJSON(w, map[string]any{"ok": false, "error": "读取 PAC 域名清单失败: " + err.Error()})
+			return
+		}
+		if r.URL.Query().Get("format") == "domains" {
+			writeJSON(w, map[string]any{"ok": true, "domains": domains, "path": filepath.Join(s.baseDir, dbFileName)})
+			return
+		}
+		writeJSON(w, map[string]any{"ok": true, "content": string(buildPAC(domains)), "path": filepath.Join(s.baseDir, dbFileName)})
+		return
 	}
-	path, ok := files[r.URL.Query().Get("name")]
-	if !ok {
+	if name != "xray" {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": "未知文件"})
 		return
 	}
+	path := filepath.Join(s.cfgDir, "config.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		writeJSON(w, map[string]interface{}{"ok": false, "error": "读取失败（文件可能尚未生成）: " + path})
 		return
-	}
-	if r.URL.Query().Get("name") == "pac" && r.URL.Query().Get("format") == "domains" {
-		if list, _ := parsePACList(data); list != nil {
-			writeJSON(w, map[string]any{"ok": true, "domains": list, "path": path})
-			return
-		}
 	}
 	writeJSON(w, map[string]interface{}{"ok": true, "content": string(data), "path": path})
 }

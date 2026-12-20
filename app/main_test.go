@@ -519,26 +519,28 @@ func TestMigrateAndRelease(t *testing.T) {
 		t.Errorf("迁移后源文件应被删除")
 	}
 
-	// 释放：pac 出现；已有 pac 不被覆盖；Vue 页面不再释放到磁盘
+	// 释放：PAC 不再落盘；旧文件保持原样等待迁移；Vue 页面也不再释放到磁盘
 	ReleaseEmbedded(baseDir, os.DirFS(".."))
 	if _, err := os.Stat(filepath.Join(baseDir, "html", "console.html")); !os.IsNotExist(err) {
 		t.Errorf("Vue 页面不应再释放 console.html")
 	}
 	got, _ = os.ReadFile(filepath.Join(baseDir, "html", "pac"))
 	if string(got) != "PAC" {
-		t.Errorf("已存在的 pac 不应被释放模板覆盖，内容 %q", got)
+		t.Errorf("旧版 pac 文件应保留原样供迁移，内容 %q", got)
 	}
 
-	// 空目录首次运行：释放 pac 与 geo 资产；托盘图标不释放到磁盘
+	// 空目录首次运行：只释放 geo 资产；PAC / 托盘图标都不释放到磁盘
 	fresh := t.TempDir()
 	ReleaseEmbedded(fresh, os.DirFS(".."))
-	for _, name := range []string{"html/pac", "html/geoip.dat", "html/geosite.dat"} {
+	for _, name := range []string{"html/geoip.dat", "html/geosite.dat"} {
 		if _, err := os.Stat(filepath.Join(fresh, filepath.FromSlash(name))); err != nil {
 			t.Errorf("首次运行应释放 %s: %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(fresh, "html", "icon-512.png")); !os.IsNotExist(err) {
-		t.Errorf("托盘图标 icon-512.png 不应释放到磁盘")
+	for _, name := range []string{"html/pac", "html/icon-512.png"} {
+		if _, err := os.Stat(filepath.Join(fresh, filepath.FromSlash(name))); !os.IsNotExist(err) {
+			t.Errorf("%s 不应释放到磁盘", name)
+		}
 	}
 }
 

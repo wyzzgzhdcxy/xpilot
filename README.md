@@ -18,7 +18,7 @@ Windows 上常驻运行的**代理选点管家**：从机场订阅拉节点、�
 - [工作原理](#工作原理)
   - [选点流水线](#选点流水线)
   - [双层分流架构](#双层分流架构)
-  - [PAC 文件的结构与判定口径](#pac-文件的结构与判定口径)
+  - [PAC 规则的结构与判定口径](#pac-规则的结构与判定口径)
   - [热替换（蓝绿切换）](#热替换蓝绿切换)
 - [架构与模块](#架构与模块)
 - [运行期文件](#运行期文件)
@@ -100,6 +100,12 @@ reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v xpilot /t REG_SZ
 schtasks /create /tn xpilot /tr "E:\application\我的工具箱\xpilot.exe" /sc onlogon /rl highest
 ```
 
+想让开机自启时不弹窗口、直接进托盘，在启动命令后加 `-s`：
+
+```powershell
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v xpilot /t REG_SZ /d "\"E:\application\我的工具箱\xpilot.exe\" -s" /f
+```
+
 启动后程序会：
 
 1. 在 `%AppData%\xpilot` 建好目录、释放内嵌资源
@@ -112,7 +118,10 @@ schtasks /create /tn xpilot /tr "E:\application\我的工具箱\xpilot.exe" /sc 
 - **关闭窗口 ≠ 退出**：点右上角关闭只是把窗口收进系统托盘，代理与 PAC 服务继续运行。
 - **托盘菜单**：显示控制台 / 打开数据目录 / 打开日志目录 / 退出 xpilot。
   从托盘「退出」会先清除系统 PAC、停掉内嵌 xray，再结束进程（控制台的关闭代理入口已移除）。
-- **单实例**：再次双击 exe 只会唤醒已有窗口，不会拉起第二套代理。
+- **静默启动 `-s`**：`xpilot.exe -s` 启动时代理照常运行，但主窗口一开始就不显示，只有托盘图标；
+  点托盘图标或「显示控制台」即可唤出。若已有实例在运行，再带 `-s` 启动会保持已有窗口状态不变
+  （原本显示就继续显示，原本隐藏就继续隐藏），不弹窗也不打断；不带 `-s` 时仍会唤醒已有窗口。
+- **单实例**：再次双击 exe 只会唤醒已有窗口，不会拉起第二套代理（带 `-s` 时例外，见上一条）。
 - **管理员权限运行**：exe 清单声明 `requireAdministrator`，启动时由 Windows 弹出 UAC；
   这与其它共用 `%APPDATA%\MySuiteSharedWebView` 的 Wails v3 应用保持相同完整性级别。
 - 控制台只在桌面窗口内提供（`frontend/dist` 内嵌进 exe）；`6001` 端口只返回 `/pac` 文件，
@@ -308,9 +317,9 @@ xray 路由则由 `buildXrayConfig` 写死，规则固定三条 + 一条兜底�
 入站是 `mixed` 协议（socks5 与 http 同端口，允许 UDP），并开启流量嗅探（http/tls/quic）——
 从 TLS SNI、HTTP Host 还原真实目标域名，否则域名规则匹配不到。
 
-### PAC 文件的结构与判定口径
+### PAC 规则的结构与判定口径
 
-`html/pac` 是**域名白名单**模式，一句话就能说清：
+PAC 由程序**动态生成**，域名清单保存在 `%AppData%\xpilot\xpilot.db` 的 `pac_domains` 表（`html/pac` 仅作首次运行的默认种子，不再落盘）。规则是**域名白名单**模式，一句话就能说清：
 
 > host 命中列表里的任一条 → 走代理；否则**直连**。
 
@@ -348,7 +357,7 @@ function matchAny(host, list) {
 | `tools/pac_equiv.js` | **等价性验证**：把两版判定函数对 3.3 万个用例逐条比对 |
 | `tools/bench_pac_frame.js` | **渲染性能实测**：通过 Edge CDP 量 PAC 域名清单的渲染开销（需先按脚本头注释启动 Edge 调试端口） |
 
-添加单个域名时，在「PAC 规则」输入域名并点击「添加域名」。程序会检查格式和重复项，写入用户目录的 `html/pac`，并刷新系统 PAC。规则同时匹配子域名。
+添加单个域名时，在「PAC 规则」输入域名并点击「添加域名」。程序会检查格式和重复项，写入 `xpilot.db` 的 `pac_domains` 表，重新生成 PAC 并刷新系统 PAC。规则同时匹配子域名。首次启动会把旧版 `html/pac`（含用户手工添加的域名）或内嵌默认清单导入数据库，此后以数据库为准；清空清单后重启也不会被默认清单覆盖。
 
 批量更新内嵌域名列表的流程：
 
@@ -569,13 +578,14 @@ Linux 上没有 GNOME 桌面时（服务器 / SSH / 容器），系统代理那�
 **`assets.go`** — exe 单文件的关键：
 
 - `releaseEmbedded` 把内嵌资源释放到数据目录。PWA 资源（manifest / sw.js / 图标）每次启动都覆盖
-  （保证版本一致），`pac` / `geoip.dat` / `geosite.dat` 只在缺失时写出（不覆盖用户修改）；
+  （保证版本一致），`geoip.dat` / `geosite.dat` 只在缺失时写出（不覆盖用户修改）；
+  `pac` 不再落盘（首次启动时导入数据库后由程序动态生成）；
   Vue 页面在 exe 内存中（`frontend/dist`），不释放到磁盘
 - `migrateLegacyFiles` 把旧版本散落在 exe 目录里的运行文件迁到数据目录，
   兼容根目录 / `config/` / `html/` / `logs/` 四个历史位置
 
 **`report.go` / `report_store.go`** — 每次选点完成后把报告数据（统计、订阅源状态、
-节点明细与实测结果）转成 JSON 视图并写入 `reports.db` 的 `reports` 表；
+节点明细与实测结果）转成 JSON 视图并写入 `xpilot.db` 的 `reports` 表；
 桌面控制台的「选点报告」菜单读取 `/api/reports` 与 `/api/report` 渲染，不再生成 HTML 文件。
 
 ---
@@ -586,7 +596,7 @@ Linux 上没有 GNOME 桌面时（服务器 / SSH / 容器），系统代理那�
 
 ```
 %AppData%\xpilot\
-├── reports.db                用户参数和选点报告（SQLite）
+├── xpilot.db                 用户参数、选点报告和 PAC 域名清单（SQLite，旧名 reports.db 自动迁移）
 ├── config\
 │   ├── config.json          当前节点的完整 xray 配置，每次落地时生成，供开机自愈使用
 │   └── current-node.txt     当前节点的原始分享链接（状态页二维码用）
@@ -594,7 +604,6 @@ Linux 上没有 GNOME 桌面时（服务器 / SSH / 容器），系统代理那�
 │   ├── manifest.webmanifest PWA 应用清单（每次启动由 exe 内嵌版本覆盖）
 │   ├── sw.js                Service Worker（每次启动由 exe 内嵌版本覆盖）
 │   ├── icon-*.png           PWA 图标（每次启动由 exe 内嵌版本覆盖）
-│   ├── pac                  PAC 规则文件（用户自行维护，域名白名单模式）
 │   ├── geoip.dat            IP 归属地库（缺失时自动释放，xray 路由需要）
 │   └── geosite.dat          域名分类库（缺失时自动释放，xray 路由需要）
 └── logs\
@@ -676,7 +685,7 @@ xpilot 的选点流程每次都要建销一批实测实例，所以如果不处�
 
 ## 配置项
 
-参数保存到 `%AppData%\xpilot\reports.db` 的 `settings` 表。每个参数占一行，`key` 是下表中的参数名，`value` 保存对应值。字符串直接存储，布尔值使用 `true` 或 `false`，订阅地址用 JSON 数组表示。升级时自动迁移旧版单行参数表。如果数据库还没有参数，程序会导入旧版 `config/xpilot.json`，写入成功后删除旧文件。
+参数保存到 `%AppData%\xpilot\xpilot.db` 的 `settings` 表。每个参数占一行，`key` 是下表中的参数名，`value` 保存对应值。字符串直接存储，布尔值使用 `true` 或 `false`，订阅地址用 JSON 数组表示。升级时自动迁移旧版单行参数表。如果数据库还没有参数，程序会导入旧版 `config/xpilot.json`，写入成功后删除旧文件。
 
 **数字字段受两级校验**：前端（即时提示 + HTML5 原生 `min`/`max`/`required`）
 与后端（`validateConfig`，校验接口输入）。两处范围定义必须同步——
@@ -852,7 +861,7 @@ http://127.0.0.1:6001/pac?eaf86e4dc923
 ```
 
 **URL 变化强制浏览器重新拉取 PAC**，否则浏览器会一直用缓存里的旧规则。
-所以手改 `html/pac` 之后，点一下控制台的「刷新 PAC」，新规则立刻生效——
+所以在控制台增删域名之后，点一下「刷新 PAC」，新规则立刻生效——
 不点的话，最迟下一轮选点也会自动带上新随机串。
 
 写入后通过 `wininet.dll` 的 `InternetSetOptionW` 广播 `INTERNET_OPTION_SETTINGS_CHANGED`（39）
@@ -871,7 +880,7 @@ http://127.0.0.1:6001/pac?eaf86e4dc923
 | **参数设置** | 全部配置项的表单，灰字显示默认值与允许范围，保存后下一次选点生效 |
 | **路由规则** | 两级分流概览（PAC 与 xray 规则，详细说明折叠显示） |
 | **访问日志** | `logs/xpilot-access.log` 末尾最多 **200** 条记录（上限在后端常量 `logMaxLines`，收到 `xpilot:access-log` 事件后刷新快照，支持按域名 / IP / 走向过滤）。有截断时统计行会显示「最近 200 条 · 更早记录未显示」，搜索也只在这 200 条内进行 |
-| **PAC 规则** | `html/pac` 里的**域名清单**（一行逗号分隔、自动折行）。只呈现 `proxyList` 的域名，注释与 `FindProxyForURL` / `matchAny` 函数体不显示；卡片右上角有搜索框，输入即过滤并高亮命中片段（前端内存筛选，无网络往返）。**单次最多渲染 200 条**，超出部分提示「继续输入缩小范围」，避免长文本重排导致的输入卡顿。文件结构不符时回退为原样显示全文并禁用搜索框 |
+| **PAC 规则** | `xpilot.db` 的 `pac_domains` 表里的**域名清单**（按添加顺序）。注释与 `FindProxyForURL` / `matchAny` 函数体不显示；卡片右上角有搜索框，输入即过滤并高亮命中片段（前端内存筛选，无网络往返）。**单次最多渲染 200 条**，超出部分提示「继续输入缩小范围」，避免长文本重排导致的输入卡顿 |
 | **xray 配置** | `config/config.json` 内容（JSON 自动格式化） |
 
 顶部栏按钮：
@@ -1197,7 +1206,7 @@ xpilot 是无控制台的后台程序。不加 `CREATE_NO_WINDOW`（`0x08000000`
 先分清两种情况，否则容易查错方向：
 
 1. **该域名走了 PAC 的 `DIRECT`** → 流量根本没进 xray，日志里当然没有。
-   先在 `html/pac` 里确认它没被杀进直连规则。
+   PAC 是白名单：先在控制台「PAC 规则」里确认它不在代理域名清单中。
 2. **日志本身没在写**。判断方法是：换一个**确定需要走代理**的域名
    （如 `google.com`）访问一次，再看日志有没有新增。
    如果连它也没有 → 不是域名的问题，是写入通道坏了。
@@ -1207,12 +1216,12 @@ xpilot 是无控制台的后台程序。不加 `CREATE_NO_WINDOW`（`0x08000000`
 
 **Q: 某些国内网站变慢了？**
 说明它被 PAC 交给了 xray，又被 xray 路由判给了 proxy。
-去控制台「访问日志」页搜那个域名，然后在 `html/pac` 里加一条 `DIRECT` 规则，
-点「刷新 PAC」生效。
+PAC 是白名单：去控制台「PAC 规则」搜索该域名并确认是否需要保留在清单中，
+改动后点「刷新 PAC」生效。
 
 **Q: 想让某个国外网站直连？**
-同上，在 `html/pac` 里把它加进 `DIRECT` 分支即可。PAC 的优先级高于 xray 路由——
-PAC 判 DIRECT 的流量根本不会进入 xray。
+同上，确保它不在「PAC 规则」的代理域名清单里（白名单之外的域名一律直连）。
+PAC 的优先级高于 xray 路由——PAC 判 DIRECT 的流量根本不会进入 xray。
 
 **Q: 控制台页面顶部出现红色「与 xpilot 后端失去连接」横幅？**
 说明 xpilot 进程已经不在了或内部接口无响应（桌面窗口的 `fetch` 请求失败）。按提示确认：

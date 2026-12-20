@@ -50,10 +50,10 @@ Linux 上没有 %AppData%，数据目录按 XDG 规范落在：
 
 运行数据包括：
 
-    html/     首次运行从二进制里释放出来的资源：PAC 规则、
+    html/     首次运行从二进制里释放出来的资源：
               geoip.dat / geosite.dat（xray 分流用的归属地库）
     config/   config.json（当前节点）
-    reports.db 运行参数和选点报告（SQLite）
+    xpilot.db  运行参数、选点报告和 PAC 域名清单（SQLite，旧名 reports.db 自动迁移）
     logs/     xpilot.log、xpilot-access.log、xpilot-error.log
 
 程序是单文件、全资源内嵌的：拷这一个二进制过去就能跑，不用另外准备资源。

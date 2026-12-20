@@ -120,7 +120,7 @@ func TestPACOnlyRoutes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(htmlDir, "pac"), []byte(pac), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := &Service{baseDir: dir, htmlDir: htmlDir}
+	s := &Service{baseDir: dir, htmlDir: htmlDir, reportStore: mustStore(t, dir)}
 	srv := httptest.NewServer(s.pacMux())
 	defer srv.Close()
 

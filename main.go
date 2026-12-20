@@ -76,6 +76,14 @@ func main() {
 	app.MigrateLegacyFiles(exeDir, baseDir)
 	app.ReleaseEmbedded(baseDir, embeddedFS)
 
+	// 默认 PAC 只作为首次运行的域名种子注入数据库，不再释放到磁盘：
+	// 运行期 PAC 由 xpilot.db 的域名清单动态生成（见 app.Service.pacHandler）。
+	if pacData, err := embeddedFS.ReadFile("html/pac"); err == nil {
+		app.SetEmbeddedPAC(pacData)
+	} else {
+		fmt.Printf("警告: 读取内嵌默认 PAC 失败: %v\n", err)
+	}
+
 	for _, name := range []string{"geoip.dat", "geosite.dat"} {
 		if _, err := os.Stat(filepath.Join(baseDir, "html", name)); err != nil {
 			fmt.Printf("警告: 用户数据目录 html 下缺少 %s，xray 分流将无法启动；请把该文件放入 %s\\html\n", name, baseDir)

@@ -3,7 +3,6 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -66,14 +65,11 @@ func TestLanPACOnly(t *testing.T) {
 	}
 }
 
-// pacHandler 端到端：同一份 PAC 文件按请求 Host 返回不同代理地址。
+// pacHandler 端到端：动态生成的 PAC 按请求 Host 返回不同代理地址。
 func TestPacHandlerRewritesForLAN(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "pac"), []byte("var proxy='PROXY 127.0.0.1:10808;DIRECT;';"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	s := &Service{htmlDir: dir}
-	h := s.pacHandler("pac")
+	s := &Service{htmlDir: dir, reportStore: mustStore(t, dir)}
+	h := s.pacHandler()
 
 	req := httptest.NewRequest(http.MethodGet, "http://192.168.31.61:6001/pac?t=1", nil)
 	req.Host = "192.168.31.61:6001"
@@ -90,6 +86,17 @@ func TestPacHandlerRewritesForLAN(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "127.0.0.1:10808") {
 		t.Errorf("本机 PAC 应保持 127.0.0.1，实际: %s", rec.Body.String())
 	}
+}
+
+// mustStore 给测试构造一个带空域名清单的 Store。
+func mustStore(t *testing.T, dir string) *ReportStore {
+	t.Helper()
+	store, err := OpenReportStore(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	return store
 }
 
 func TestLanPacURLsDisabledByDefault(t *testing.T) {

@@ -13,7 +13,7 @@
     </form>
     <pre v-if="domains === null" class="pacsrc">{{ loading ? '加载中…' : (error || raw) }}</pre>
     <div v-else class="domlist" v-html="rendered"></div>
-    <p class="note">添加后自动刷新 PAC。手动编辑文件后，可点击顶部的“刷新 PAC”。</p>
+    <p class="note">域名清单保存在 xpilot.db 中，添加后自动刷新 PAC；也可点击顶部的“刷新 PAC”强制浏览器重新拉取。</p>
   </div>
 </template>
 

@@ -17,6 +17,23 @@ import (
 	_ "modernc.org/sqlite" // 纯 Go SQLite 驱动，适合 CGO_ENABLED=0 的桌面构建
 )
 
+// 运行期唯一的 SQLite 数据库文件名：用户参数与选点报告共用同一个库。
+// 旧版叫 reports.db，启动时自动改名迁移，历史数据不丢。
+const (
+	dbFileName       = "xpilot.db"
+	legacyDBFileName = "reports.db"
+)
+
+// migrateLegacyDB 把旧版 reports.db 改名为 xpilot.db。
+// 仅在旧文件存在且新文件不存在时改名（含 WAL / SHM 边车文件），绝不覆盖现有数据。
+func migrateLegacyDB(baseDir string) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		renameIfBothAbsent(
+			filepath.Join(baseDir, legacyDBFileName+suffix),
+			filepath.Join(baseDir, dbFileName+suffix))
+	}
+}
+
 type reportSummary struct {
 	ID          int64     `json:"id"`
 	Started     time.Time `json:"started"`
@@ -63,6 +80,14 @@ func OpenReportStore(path string) (*ReportStore, error) {
 		db.Close()
 		return nil, err
 	}
+	// PAC 域名清单也放进同一个库，按插入顺序返回（id 即排序依据）。
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS pac_domains (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		domain TEXT NOT NULL UNIQUE COLLATE NOCASE
+	)`); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &ReportStore{db: db}, nil
 }
 
@@ -73,6 +98,65 @@ func (s *ReportStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.db.Close()
+}
+
+// ---------- PAC 域名清单 ----------
+
+// listPACDomains 返回域名清单（按插入顺序）。
+func (s *ReportStore) listPACDomains() ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT domain FROM pac_domains ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// addPACDomainRow 插入一个域名，重复时返回 (false, nil)。
+func (s *ReportStore) addPACDomainRow(domain string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.db.Exec(`INSERT OR IGNORE INTO pac_domains(domain) VALUES(?)`, domain)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// replacePACDomains 在单个事务内重建域名清单；失败时保留原清单。
+func (s *ReportStore) replacePACDomains(domains []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM pac_domains`); err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO pac_domains(domain) VALUES(?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, d := range domains {
+		if _, err := stmt.Exec(d); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Save 写入一份报告，返回新记录 id。

@@ -15,7 +15,8 @@ import (
 )
 
 // 随 exe 分发并释放到用户数据目录 html/ 的用户文件（仅在缺失时写出，绝不覆盖用户修改）。
-// config.json 和 reports.db 由运行时生成，分别保存节点配置及用户参数、选点报告。
+// xpilot.db 由运行时生成，保存用户参数、选点报告与 PAC 域名清单。
+// html/pac 不再释放到磁盘：仅作为首次运行的域名种子由 main 注入，运行期 PAC 动态生成。
 // html/icon-512.png 仅在内存中供桌面托盘图标使用，不在此释放清单中。
 type embeddedFile struct {
 	name string // 项目 html/ 下的文件名
@@ -23,7 +24,6 @@ type embeddedFile struct {
 }
 
 var embeddedFiles = []embeddedFile{
-	{"pac", "html"},
 	{"geoip.dat", "html"},
 	{"geosite.dat", "html"},
 }
@@ -41,22 +41,6 @@ func EmbeddedFileNames() []string {
 	return out
 }
 
-// defaultPacScript 构建 html/pac 缺失时释放的起始模板（分流口径与 xray 路由接近），
-// 属于用户文件，只在缺失时释放，之后由用户自行维护。
-const defaultPacScript = `function FindProxyForURL(url, host) {
-  host = host.toLowerCase();
-  if (isPlainHostName(host) ||
-      shExpMatch(host, "localhost") ||
-      shExpMatch(host, "127.*") ||
-      shExpMatch(host, "192.168.*") ||
-      shExpMatch(host, "10.*") ||
-      shExpMatch(host, "*.cn")) {
-    return "DIRECT";
-  }
-  return "PROXY 127.0.0.1:10808";
-}
-`
-
 // AppDataDir 返回程序的用户数据目录：Windows 上是 %AppData%\xpilot。
 // exe 可以放在任何位置运行，所有运行期文件（html/、config/、logs/）都集中在这里。
 func AppDataDir() (string, error) {
@@ -67,8 +51,8 @@ func AppDataDir() (string, error) {
 	return filepath.Join(root, "xpilot"), nil
 }
 
-// ReleaseEmbedded 把内嵌的用户文件（pac、geo 资产）释放到用户数据目录。
-// 只在缺失时写出，绝不覆盖用户修改。
+// ReleaseEmbedded 把内嵌的用户文件（geo 资产）释放到用户数据目录。
+// 只在缺失时写出，绝不覆盖用户修改。PAC 不再落盘，见 seedPACDomains。
 func ReleaseEmbedded(baseDir string, assets fs.FS) {
 	for _, ef := range embeddedFiles {
 		data, err := fs.ReadFile(assets, "html/"+ef.name)
@@ -79,8 +63,6 @@ func ReleaseEmbedded(baseDir string, assets fs.FS) {
 		target := filepath.Join(baseDir, ef.sub, ef.name)
 		writeIfMissing(target, data)
 	}
-	// 构建里没带 pac 时（用户文件，可不入库），释放起始模板保证 PAC 服务可用
-	writeIfMissing(filepath.Join(baseDir, "html", "pac"), []byte(defaultPacScript))
 }
 
 func writeIfMissing(path string, data []byte) {
