@@ -218,6 +218,19 @@ mark{background:#fde68a;color:#78350f;border-radius:3px;padding:0 1px}
 .pac-add input,.fhead .pacsearch{width:200px;flex:0 0 auto;border:1px solid var(--border);border-radius:7px;padding:4px 9px;font:11.5px/1.4 inherit;color:var(--text);background:#fff}
 .flow{background:#f8fafc;border:1px solid var(--border-soft);border-radius:8px;padding:10px 12px;font:12px/1.7 var(--mono);overflow-x:auto;white-space:pre;margin:0 0 8px;color:#475569}
 
+/* ---------- 环境变量 ---------- */
+.env-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.env-actions button.env-add{background:var(--green)}
+.env-actions button.env-add:hover{background:#15803d}
+.env-actions button.env-del{background:var(--red)}
+.env-actions button.env-del:hover{background:#b91c1c}
+.env-actions span{color:var(--muted);font-size:12px}
+.env-actions span.error{color:var(--red)}
+.env-actions code{font-family:var(--mono)}
+.envcard .pachit.env-off{color:var(--muted)}
+.env-tbl td.env-val{font-family:var(--mono);word-break:break-all}
+.env-tbl td.env-empty{color:var(--muted)}
+
 /* ---------- 选点报告 ---------- */
 .b-ok{background:#e6f7ec;color:#15803d}
 .b-fail{background:#fdecec;color:#b91c1c}

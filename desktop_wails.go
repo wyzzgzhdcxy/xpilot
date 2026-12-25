@@ -230,8 +230,8 @@ func runApp(svc *app.Service, baseDir string) {
 }
 
 // setupTray 创建系统托盘：左键单击唤出控制台，右键菜单提供显示控制台 /
-// 数据与日志目录 / 退出。图标点击必须显式绑定 OnClick，否则在 Windows 上
-// Wails 只装一个空处理器，点击图标不会弹出窗口。
+// 环境变量配置 / 数据与日志目录 / 退出。图标点击必须显式绑定 OnClick，否则在
+// Windows 上 Wails 只装一个空处理器，点击图标不会弹出窗口。
 func setupTray(wailsApp *application.App, desktop *DesktopService, icon []byte) {
 	tray := wailsApp.SystemTray.New()
 	if len(icon) > 0 {
@@ -253,6 +253,14 @@ func setupTray(wailsApp *application.App, desktop *DesktopService, icon []byte) 
 	menu := application.NewMenu()
 	menu.Add("显示控制台").OnClick(func(*application.Context) {
 		desktop.ShowWindow()
+	})
+	menu.Add("环境变量").OnClick(func(*application.Context) {
+		desktop.ShowWindow()
+		// 唤出控制台并直接切到「环境变量」配置页：Vue 按 ?tab=env 初始化菜单。
+		// 放 goroutine 里，避免托盘回调若运行在主线程时 ExecJS 内部 InvokeSync 自锁。
+		if desktop.window != nil {
+			go desktop.window.ExecJS("window.location.search = '?tab=env'")
+		}
 	})
 	menu.AddSeparator()
 	menu.Add("打开数据目录").OnClick(func(*application.Context) {

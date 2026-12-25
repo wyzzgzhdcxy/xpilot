@@ -543,6 +543,7 @@ func (s *Service) newMux() *http.ServeMux {
 	mux.HandleFunc("/api/pac-refresh", s.handlePacRefresh)
 	mux.HandleFunc("POST /api/pac-domain", s.handleAddPACDomain)
 	mux.HandleFunc("/api/open-regedit", s.handleOpenRegedit)
+	mux.HandleFunc("/api/env", s.handleEnv)              // GET=当前用户代理环境变量，POST=添加/删除
 	mux.HandleFunc("/api/access-log", s.handleAccessLog) // 访问日志快照（前端短轮询）
 	mux.HandleFunc("/api/reports", s.handleReports)      // 选点报告列表（摘要）
 	mux.HandleFunc("/api/report", s.handleReport)        // 单份选点报告详情

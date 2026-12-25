@@ -55,6 +55,7 @@ import RoutePage from './pages/RoutePage.vue'
 import LogPage from './pages/LogPage.vue'
 import PacPage from './pages/PacPage.vue'
 import FilePage from './pages/FilePage.vue'
+import EnvPage from './pages/EnvPage.vue'
 
 const ICON = {
   status: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8h3l2-4 3 8 2-4h3"/></svg>',
@@ -64,12 +65,14 @@ const ICON = {
   pac: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2.4 2.4 2.4 9.6 0 12M8 2c-2.4 2.4-2.4 9.6 0 12"/></svg>',
   xray: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5.5L12.5 5v8.5H4z"/><path d="M9.5 2.5V5h3"/></svg>',
   report: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13V8M6.5 13V3M10 13V6M13 13v-3"/></svg>',
+  env: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11v7h-11z"/><path d="M4.5 7l2 1.5-2 1.5M8 10h3.5"/></svg>',
 }
 
 const pages = [
   { key: 'status', tab: 'tab-status', title: '运行状态', sub: '当前节点与选点历史', component: StatusPage, icon: ICON.status },
   { key: 'report', tab: 'tab-report', title: '选点报告', sub: '最近一次选点的详细数据', component: ReportPage, icon: ICON.report },
   { key: 'cfg', tab: 'tab-cfg', title: '参数设置', sub: '保存后下一次选点生效', component: ConfigPage, icon: ICON.cfg },
+  { key: 'env', tab: 'tab-env', title: '环境变量', sub: '当前用户 HTTP 代理环境变量', component: EnvPage, icon: ICON.env },
   { key: 'route', tab: 'tab-route', title: '路由规则', sub: 'PAC 与 xray 两级分流', component: RoutePage, icon: ICON.route },
   { key: 'log', tab: 'tab-log', title: '访问日志', sub: '实时访问记录', component: LogPage, icon: ICON.log },
   { key: 'pac', tab: 'tab-pac', title: 'PAC 规则', sub: '域名列表', component: PacPage, icon: ICON.pac },
